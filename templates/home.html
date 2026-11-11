@@ -26,8 +26,8 @@
       {% for it in plan["items"] %}
         {% set idle = it.key in ("review", "wrong") and it.goal == 0 %}
         <li>
-          <a class="plan-row {% if it.complete %}complete{% endif %}" href="{{ it.href }}">
-            <span class="plan-check" aria-hidden="true">{% if it.complete %}{{ icon("check") }}{% endif %}</span>
+          <a class="plan-row {% if idle %}idle{% elif it.complete %}complete{% endif %}" href="{{ it.href }}">
+            <span class="plan-check" aria-hidden="true">{% if it.complete and not idle %}{{ icon("check") }}{% endif %}</span>
             <span class="row-body">
               <b>{{ it.title }}</b>
               <span class="plan-sub tnum">
@@ -37,7 +37,7 @@
                 {% else %}{{ it.done }} / {{ it.goal }}{{ it.unit }}{% endif %}
               </span>
             </span>
-            <span class="sr-only">{% if it.complete %}완료{% else %}남음{% endif %}</span>
+            <span class="sr-only">{% if idle %}할 것 없음{% elif it.complete %}완료{% else %}남음{% endif %}</span>
             {{ icon("chevron-right", "go") }}
           </a>
         </li>
@@ -130,5 +130,8 @@
         </div>
       {% endfor %}
     </div>
+    {% if week | sum(attribute="count") == 0 %}
+      <p class="week-empty">이번 주 기록이 아직 없어요. 위의 오늘 할 일 하나만 끝내도 첫 막대가 올라갑니다.</p>
+    {% endif %}
   </section>
 {% endblock %}

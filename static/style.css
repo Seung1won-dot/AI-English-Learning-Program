@@ -543,6 +543,7 @@ a.mode-row:hover .go { color: var(--ink); }
 .week-day { font-size: 12px; font-weight: 500; color: var(--ink-faint); }
 .week-col.today .week-day { color: var(--ink); }
 .week-count { font-size: 12px; color: var(--ink-dim); }
+.week-empty { margin-top: 14px; font-size: 13px; color: var(--ink-dim); text-align: center; }
 
 /* =========================================================
    단어 암기
@@ -775,6 +776,10 @@ a.plan-row:hover .go { color: var(--ink); }
 .plan-check .ic { width: 14px; height: 14px; stroke-width: 2.5; }
 .plan-row.complete .plan-check { background: var(--good); border-color: var(--good); }
 .plan-row.complete .row-body b { color: var(--ink-dim); }
+/* 오늘 할 게 없는 복습 항목: 완료(초록 체크)와 구분해 점선 원 + 가로줄로 표시 */
+.plan-row.idle .plan-check { border-style: dashed; position: relative; }
+.plan-row.idle .plan-check::after { content: ""; position: absolute; left: 50%; top: 50%; width: 8px; height: 1.5px; margin: -0.75px 0 0 -4px; background: var(--ink-faint); border-radius: 1px; }
+.plan-row.idle .row-body b { color: var(--ink-dim); }
 .plan-row .go { color: var(--ink-faint); width: 16px; height: 16px; flex: none; }
 .plan-done { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; font-size: 13px; color: var(--ink-dim); }
 .plan-done .ic { color: var(--good); width: 16px; height: 16px; }
