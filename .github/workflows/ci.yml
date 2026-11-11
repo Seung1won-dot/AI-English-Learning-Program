@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.11 = Dockerfile 기준, 3.9 = README 의 최소 지원 버전
+        python-version: ["3.11", "3.9"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: 의존성 설치
+        run: pip install -r requirements.txt
+      - name: 콘텐츠 형식 검사
+        run: python scripts/validate_content.py
+      - name: 테스트 (AI 키 없이 목업 모드 + 임시 DB)
+        run: python -m pytest -q
