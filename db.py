@@ -16,6 +16,7 @@ db.py — SQLite 데이터 계층
   opic_answers   : 오픽 답변 연습
   toeic_quiz_log : 토익 Part5 풀이 기록 (문제 id·유형·출처 포함)
   p5_srs         : 틀린 Part5 문제의 복습 일정 (SM-2)
+  opic_srs       : 답한 오픽 질문의 '다시 말하기' 일정 (SM-2)
   review_log     : 단어 퀴즈 채점 기록 (오늘 복습량·정답률)
   mock_tests     : 미니 모의고사 결과
   wordbook       : 일괄 적재한 단어장 (공용) / wordbook_pulls : 사용자별로 가져간 단어
@@ -226,6 +227,41 @@ def init_db():
             );
             """
         )
+        # --- 오픽 질문 복습 일정: 답한 질문을 단어와 같은 SM-2 로 다시 물어본다 ---
+        had_opic_srs = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='opic_srs'"
+        ).fetchone() is not None
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS opic_srs (
+                user_id       INTEGER NOT NULL,
+                qkey          TEXT    NOT NULL,              -- 질문 id (은행) 또는 h:해시 (AI 질문)
+                topic         TEXT    NOT NULL DEFAULT '',
+                question      TEXT    NOT NULL,
+                ease          REAL    NOT NULL DEFAULT 2.5,
+                interval      INTEGER NOT NULL DEFAULT 0,
+                reps          INTEGER NOT NULL DEFAULT 0,
+                lapses        INTEGER NOT NULL DEFAULT 0,
+                next_review   TEXT    NOT NULL,
+                last_score    INTEGER NOT NULL DEFAULT 0,
+                last_grade    INTEGER NOT NULL DEFAULT 0,
+                answered_on   TEXT    NOT NULL,              -- 마지막으로 답한 날
+                reviewed_on   TEXT    NOT NULL DEFAULT '',   -- 마지막으로 '다시 말하기'를 한 날 (첫 답변은 빈 값)
+                -- 같은 날 여러 번 답하거나 평가를 바꿔도 간격이 겹쳐 늘지 않도록, 그날 첫 답변 직전 상태를 둔다
+                base_ease     REAL    NOT NULL DEFAULT 2.5,
+                base_interval INTEGER NOT NULL DEFAULT 0,
+                base_reps     INTEGER NOT NULL DEFAULT 0,
+                base_lapses   INTEGER NOT NULL DEFAULT 0,
+                base_reviewed_on TEXT NOT NULL DEFAULT '',
+                updated_at    TEXT    NOT NULL,
+                PRIMARY KEY (user_id, qkey)
+            );
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_opic_srs_due ON opic_srs(user_id, next_review)")
+        if not had_opic_srs:
+            _backfill_opic_srs(conn)
+
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS review_log (
@@ -539,6 +575,176 @@ def count_due_p5(uid=LEGACY_UID):
     with get_conn() as conn:
         return conn.execute(
             "SELECT COUNT(*) FROM p5_srs WHERE user_id=? AND next_review <= ?", (uid, today_str())
+        ).fetchone()[0]
+
+
+# ---------------------------------------------------------------------------
+# 오픽 질문 간격 반복 — 단어와 같은 sm2() 를 쓴다
+#   답변 점수(또는 직접 고른 평가)를 grade 로 바꿔 다음에 다시 말해 볼 날을 잡는다.
+#   말하기는 같은 날 바로 다시 묻지 않는다: 가장 빨라도 내일.
+# ---------------------------------------------------------------------------
+OPIC_GRADES = (0, 3, 4, 5)
+OPIC_BACKFILL_PER_DAY = 3
+
+
+def opic_grade_for(score):
+    """답변 점수(0~100) → SM-2 grade. 60점 미만은 '다시'(0)."""
+    score = int(score or 0)
+    if score >= 90:
+        return 5
+    if score >= 80:
+        return 4
+    if score >= 60:
+        return 3
+    return 0
+
+
+def _opic_qkey(question):
+    question = (question or "").strip()
+    for t in content.opic_topics():
+        for q in t["questions"]:
+            if q["q"] == question:
+                return q["id"]
+    return "h:" + hashlib.sha1(question.encode("utf-8")).hexdigest()[:16]
+
+
+def _opic_due_date(day, interval):
+    return (day + timedelta(days=max(1, interval))).strftime("%Y-%m-%d")
+
+
+def _backfill_opic_srs(conn):
+    """opic_srs 가 처음 생길 때 한 번: 이미 답해 둔 질문도 복습 일정에 넣는다 (답변 기록은 그대로 둔다).
+
+    한꺼번에 몰리지 않게, 점수가 낮은 질문부터 하루 OPIC_BACKFILL_PER_DAY 개씩 오늘부터 나눠 잡는다.
+    """
+    rows = conn.execute(
+        """SELECT a.user_id, a.topic, a.question, a.score, a.date, a.created_at
+           FROM opic_answers a
+           JOIN (SELECT user_id, question, MAX(id) AS id FROM opic_answers GROUP BY user_id, question) last
+             ON last.id = a.id
+           ORDER BY a.user_id, a.score ASC, a.id ASC"""
+    ).fetchall()
+    today = datetime.now().date()
+    rank = {}
+    for r in rows:
+        if not (r["question"] or "").strip():
+            continue
+        uid = r["user_id"]
+        n = rank.get(uid, 0)
+        grade = opic_grade_for(r["score"])
+        ease, interval, reps = sm2(2.5, 0, 0, grade)
+        nxt = (today + timedelta(days=n // OPIC_BACKFILL_PER_DAY)).strftime("%Y-%m-%d")
+        cur = conn.execute(
+            """INSERT OR IGNORE INTO opic_srs (user_id, qkey, topic, question, ease, interval, reps, lapses,
+                                               next_review, last_score, last_grade, answered_on, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (uid, _opic_qkey(r["question"]), r["topic"] or "", r["question"].strip(), ease, interval, reps,
+             1 if grade < 3 else 0, nxt, r["score"], grade, r["date"], r["created_at"]),
+        )
+        if cur.rowcount:
+            rank[uid] = n + 1
+
+
+def schedule_opic(topic, question, score=None, grade=None, uid=LEGACY_UID):
+    """오픽 질문에 답한 결과로 다음 '다시 말하기' 날짜를 잡는다.
+
+    grade 를 주지 않으면 점수로 정한다. 같은 날 다시 답하거나 평가를 바꾸면 그날 처음 상태에서
+    다시 계산한다(하루에 한 번만 간격이 자란다). 반환: {grade, interval, next_review, days, was_due}
+    """
+    question = (question or "").strip()
+    if not question:
+        raise ValueError("질문이 필요합니다.")
+    key = _opic_qkey(question)
+    now, today_s = _now()
+    today = datetime.now().date()
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM opic_srs WHERE user_id=? AND qkey=?", (uid, key)).fetchone()
+        if grade is None:
+            if score is None:
+                score = row["last_score"] if row else 0
+            grade = opic_grade_for(score)
+        grade = int(grade)
+        if grade not in OPIC_GRADES:
+            raise ValueError("grade 는 0, 3, 4, 5 중 하나입니다.")
+        if row is None:
+            base = (2.5, 0, 0, 0, "")
+            was_due = False
+        elif row["answered_on"] == today_s:
+            base = (row["base_ease"], row["base_interval"], row["base_reps"], row["base_lapses"],
+                    row["base_reviewed_on"])
+            was_due = row["reviewed_on"] == today_s
+        else:
+            base = (row["ease"], row["interval"], row["reps"], row["lapses"], row["reviewed_on"])
+            was_due = row["next_review"] <= today_s
+        ease, interval, reps = sm2(base[0], base[1], base[2], grade)
+        lapses = base[3] + (1 if grade < 3 else 0)
+        nxt = _opic_due_date(today, interval)
+        # 예정일이 된 질문에 다시 답했을 때만 '오늘 다시 말한 질문'으로 센다
+        reviewed_on = today_s if was_due else base[4]
+        last_score = int(score) if score is not None else (row["last_score"] if row else 0)
+        conn.execute(
+            """INSERT INTO opic_srs (user_id, qkey, topic, question, ease, interval, reps, lapses, next_review,
+                                     last_score, last_grade, answered_on, reviewed_on,
+                                     base_ease, base_interval, base_reps, base_lapses, base_reviewed_on, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(user_id, qkey) DO UPDATE SET
+                 topic=excluded.topic, ease=excluded.ease, interval=excluded.interval, reps=excluded.reps,
+                 lapses=excluded.lapses, next_review=excluded.next_review, last_score=excluded.last_score,
+                 last_grade=excluded.last_grade, answered_on=excluded.answered_on,
+                 reviewed_on=excluded.reviewed_on, base_ease=excluded.base_ease,
+                 base_interval=excluded.base_interval, base_reps=excluded.base_reps,
+                 base_lapses=excluded.base_lapses, base_reviewed_on=excluded.base_reviewed_on,
+                 updated_at=excluded.updated_at""",
+            (uid, key, (topic or "").strip() or (row["topic"] if row else ""), question, ease, interval, reps,
+             lapses, nxt, last_score, grade, today_s, reviewed_on,
+             base[0], base[1], base[2], base[3], base[4], now),
+        )
+    return {"grade": grade, "interval": interval, "next_review": nxt,
+            "days": max(1, interval), "was_due": was_due}
+
+
+def has_opic_schedule(question, uid=LEGACY_UID):
+    with get_conn() as conn:
+        return conn.execute("SELECT 1 FROM opic_srs WHERE user_id=? AND qkey=?",
+                            (uid, _opic_qkey(question))).fetchone() is not None
+
+
+def get_due_opic(uid=LEGACY_UID, limit=5):
+    """오늘 다시 말해 볼 오픽 질문 (기한이 오래 지난 것, 점수가 낮았던 것 먼저) + 질문 은행의 해석·팁."""
+    today = datetime.now().date()
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT qkey, topic, question, last_score, interval, reps, lapses, next_review, answered_on
+               FROM opic_srs WHERE user_id=? AND next_review <= ?
+               ORDER BY next_review ASC, last_score ASC, qkey ASC LIMIT ?""",
+            (uid, today.strftime("%Y-%m-%d"), limit),
+        ).fetchall()
+    bank = {q["id"]: (t, q) for t in content.opic_topics() for q in t["questions"]}
+    out = []
+    for r in rows:
+        item = dict(r)
+        item["days_ago"] = max(0, (today - datetime.strptime(r["answered_on"], "%Y-%m-%d").date()).days)
+        hit = bank.get(r["qkey"])
+        if hit:
+            t, q = hit
+            item.update({"topic": t["name"], "question_kr": q["q_kr"], "tip": q["tip"], "type": q["type"]})
+        else:
+            item.update({"question_kr": "", "tip": "", "type": ""})
+        out.append(item)
+    return out
+
+
+def count_due_opic(uid=LEGACY_UID):
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM opic_srs WHERE user_id=? AND next_review <= ?", (uid, today_str())
+        ).fetchone()[0]
+
+
+def count_reviewed_opic_today(uid=LEGACY_UID):
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM opic_srs WHERE user_id=? AND reviewed_on = ?", (uid, today_str())
         ).fetchone()[0]
 
 
@@ -924,6 +1130,9 @@ def get_mock_tests(uid=LEGACY_UID, limit=10):
 # ---------------------------------------------------------------------------
 # 오늘 할 일
 # ---------------------------------------------------------------------------
+IDLE_PLAN_KEYS = ("review", "wrong", "opic_review")   # 복습할 게 없으면 '할 것 없음'으로 보이는 항목
+
+
 def get_today_plan(uid=LEGACY_UID):
     """홈 화면 '오늘 할 일' — 각 항목 {key, done, goal, remaining, complete} + 전체 진행률."""
     user = get_user(uid) or {"goal_words": 10, "goal_p5": 10, "goal_opic": 1, "target_level": "800"}
@@ -936,6 +1145,8 @@ def get_today_plan(uid=LEGACY_UID):
         opic_done = one("SELECT COUNT(*) FROM opic_answers WHERE user_id=? AND date=?")
     due_words = count_due_words(uid=uid)
     due_p5 = count_due_p5(uid=uid)
+    due_opic = count_due_opic(uid=uid)
+    opic_reviewed = count_reviewed_opic_today(uid=uid)
 
     items = [
         {"key": "review", "title": "단어 복습", "done": reviewed, "goal": reviewed + due_words,
@@ -948,6 +1159,8 @@ def get_today_plan(uid=LEGACY_UID):
          "remaining": due_p5, "href": "/toeic?review=1", "unit": "문제"},
         {"key": "opic", "title": "오픽 답변", "done": opic_done, "goal": user["goal_opic"],
          "remaining": max(0, user["goal_opic"] - opic_done), "href": "/opic", "unit": "개"},
+        {"key": "opic_review", "title": "오픽 다시 말하기", "done": opic_reviewed, "goal": opic_reviewed + due_opic,
+         "remaining": due_opic, "href": "/opic#review", "unit": "개"},
     ]
     for it in items:
         it["complete"] = it["remaining"] == 0
@@ -955,7 +1168,7 @@ def get_today_plan(uid=LEGACY_UID):
         if it["complete"]:
             it["ratio"] = 1.0
     # 비어 있는 복습 항목(할 게 없음)은 진행률 계산에서 뺀다
-    counted = [it for it in items if not (it["key"] in ("review", "wrong") and it["goal"] == 0)]
+    counted = [it for it in items if not (it["key"] in IDLE_PLAN_KEYS and it["goal"] == 0)]
     percent = round(sum(it["ratio"] for it in counted) * 100 / len(counted)) if counted else 100
     return {"items": items, "percent": percent,
             "complete": all(it["complete"] for it in items), "target_level": user["target_level"]}

@@ -29,6 +29,7 @@ API (JSON, 로그인 필요) — 주요 항목
   GET  /api/toeic/test         : 모의고사 문제 (정답 없이)
   POST /api/toeic/test         : 모의고사 채점 + 저장
   POST /api/opic/question, POST /api/opic/answer
+  GET  /api/opic/due, POST /api/opic/review   (오픽 질문 간격 반복 — 다시 말해 볼 질문)
   GET  /api/review, GET /api/quiz, POST /api/quiz/answer
 
 실행:  python app.py  (기본 http://127.0.0.1:5000)
@@ -830,8 +831,49 @@ def api_opic_answer():
                                  score=result["score"], uid=uid())
     except Exception as e:
         return jsonify({"error": f"답변 저장에 실패했습니다: {e}"}), 500
+    # 답한 질문은 단어처럼 간격 반복 일정에 넣는다 (점수 → 다음에 다시 말해 볼 날)
+    try:
+        review = db.schedule_opic(topic, question, score=result["score"], uid=uid())
+    except Exception:
+        app.logger.exception("오픽 복습 일정 저장 실패")
+        review = None
     words = len(answer.split())
-    return jsonify({"id": oid, "answer": answer, "word_count": words, **result})
+    return jsonify({"id": oid, "answer": answer, "word_count": words, **result, "review": review,
+                    "due_count": db.count_due_opic(uid=uid())})
+
+
+def _opic_due_payload():
+    items = db.get_due_opic(uid=uid(), limit=5)
+    for it in items:
+        t = content.opic_topic(it["topic"])
+        it["guide"] = _topic_guide(t) if t else None
+    return {"items": items, "count": db.count_due_opic(uid=uid())}
+
+
+@app.route("/api/opic/due")
+def api_opic_due():
+    """오늘 다시 말해 볼 오픽 질문 (최대 5개) + 남은 개수."""
+    return jsonify(_opic_due_payload())
+
+
+@app.route("/api/opic/review", methods=["POST"])
+def api_opic_review():
+    """방금 답한 질문이 어땠는지 직접 골라 다음 복습 날짜를 다시 잡는다."""
+    data = request.get_json(silent=True) or {}
+    topic = str(data.get("topic") or "").strip()[:40]
+    question = str(data.get("question") or "").strip()
+    grade = _to_int(data.get("grade"))
+    if not question or len(question) > 1000:
+        return _bad_request("질문이 필요합니다.")
+    if grade not in db.OPIC_GRADES:
+        return _bad_request("grade 는 0, 3, 4, 5 중 하나입니다.")
+    if not db.has_opic_schedule(question, uid=uid()):
+        return jsonify({"error": "아직 답한 적이 없는 질문이에요."}), 404
+    try:
+        review = db.schedule_opic(topic, question, grade=grade, uid=uid())
+    except Exception as e:
+        return jsonify({"error": f"복습 일정 저장에 실패했습니다: {e}"}), 500
+    return jsonify({"review": review, "due_count": db.count_due_opic(uid=uid())})
 
 
 # ---------------------------------------------------------------------------

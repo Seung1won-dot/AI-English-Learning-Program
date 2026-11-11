@@ -5,6 +5,15 @@
 {% block content %}
   {{ page_head("mic", "OPIC", "말하기 연습", "주제를 고르고 질문을 받은 뒤, 실전처럼 말로 답해 보세요. AI 가 교정문·피드백·모범답변을 줍니다.", using_real_ai, provider_label) }}
 
+  <section id="review" class="surface hidden" aria-labelledby="opicDueTitle">
+    <div class="surface-head">
+      <h2 id="opicDueTitle">다시 말해 볼 질문</h2>
+      <span class="meta tnum"><span id="opicDueCount">0</span>개 남음</span>
+    </div>
+    <p class="hint">전에 답한 질문이에요. 다시 말해 보면 점수에 따라 다음에 물어볼 날이 멀어지거나 가까워져요.</p>
+    <ul id="opicDueList" class="rows due-list"></ul>
+  </section>
+
   <section class="surface">
     <div class="surface-head"><h2><span class="step">01</span>질문 받기</h2></div>
     <p class="hint">주제별로 묘사·루틴·경험·롤플레이 질문이 준비돼 있어요. 질문은 소리로도 읽어 줍니다.</p>
@@ -71,6 +80,17 @@
       <div id="opicModelBlock" class="result-row">
         <h3>모범답변 <button type="button" id="opicModelSpeak" class="icon-btn speak-btn" title="듣기" aria-label="모범답변 듣기">{{ icon("volume") }}</button></h3>
         <p id="opicModel"></p>
+      </div>
+      <div id="opicNextBlock" class="result-row hidden">
+        <h3>다시 말해 볼 날</h3>
+        <p id="opicNextText" class="tnum"></p>
+        <div class="chip-row rate-row" role="group" aria-label="이 질문이 어땠는지 고르기">
+          <span class="label">직접 고르기</span>
+          <button type="button" class="chip rate-chip" data-grade="0" aria-pressed="false">어려웠어요</button>
+          <button type="button" class="chip rate-chip" data-grade="3" aria-pressed="false">조금 막혔어요</button>
+          <button type="button" class="chip rate-chip" data-grade="4" aria-pressed="false">괜찮았어요</button>
+          <button type="button" class="chip rate-chip" data-grade="5" aria-pressed="false">쉬웠어요</button>
+        </div>
       </div>
       <div class="actions">
         <button type="button" id="opicRetryBtn">{{ icon("refresh") }}같은 질문 다시 연습</button>

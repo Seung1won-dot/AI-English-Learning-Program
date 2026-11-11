@@ -24,7 +24,8 @@
     </div>
     <ol class="rows plan-list">
       {% for it in plan["items"] %}
-        {% set idle = it.key in ("review", "wrong") and it.goal == 0 %}
+        {% set is_review = it.key in ("review", "wrong", "opic_review") %}
+        {% set idle = is_review and it.goal == 0 %}
         <li>
           <a class="plan-row {% if idle %}idle{% elif it.complete %}complete{% endif %}" href="{{ it.href }}">
             <span class="plan-check" aria-hidden="true">{% if it.complete and not idle %}{{ icon("check") }}{% endif %}</span>
@@ -32,7 +33,7 @@
               <b>{{ it.title }}</b>
               <span class="plan-sub tnum">
                 {% if idle %}오늘은 복습할 게 없어요
-                {% elif it.key in ("review", "wrong") %}{% if it.complete %}모두 끝냈어요{% else %}{{ it.remaining }}{{ it.unit }} 남음{% endif %}
+                {% elif is_review %}{% if it.complete %}모두 끝냈어요{% else %}{{ it.remaining }}{{ it.unit }} 남음{% endif %}
                 {% elif it.goal == 0 %}목표 없음 · 오늘 {{ it.done }}{{ it.unit }}
                 {% else %}{{ it.done }} / {{ it.goal }}{{ it.unit }}{% endif %}
               </span>

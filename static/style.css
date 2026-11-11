@@ -419,7 +419,7 @@ button.chip.active .num { color: inherit; }
   height: 6px; border-radius: var(--r-pill); overflow: hidden;
   background: var(--sunken); border: 1px solid var(--seam);
 }
-.meter-fill { height: 100%; background: var(--accent); border-radius: var(--r-pill); }
+.meter-fill { display: block; height: 100%; background: var(--accent); border-radius: var(--r-pill); }
 .meter-caption {
   display: flex; justify-content: space-between; gap: 8px; margin-top: 6px;
   font-size: 12px; color: var(--ink-dim);
@@ -810,7 +810,7 @@ button.level-card.active b { color: var(--accent); }
 
 .meter-fill.low { background: var(--bad); }
 .cat-bars { margin-top: 4px; }
-.cat-bar { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 0; }
+.cat-bar { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 8px; }
 .cat-bar:hover { background: transparent; }
 .cat-name { font-size: 13px; font-weight: 500; color: var(--ink); text-decoration: none; }
 a.cat-name:hover { color: var(--accent); }
@@ -858,6 +858,15 @@ details.guide h3 { margin: 16px 0 6px; }
 .guide-expr .row { padding: 8px 0; }
 .guide-sample { margin: 0; font-family: var(--serif); line-height: 1.8; }
 .count-line { margin: 6px 0 0; text-align: right; font-size: 12px; color: var(--ink-faint); }
+
+/* OPIC — 다시 말해 볼 질문 (간격 반복) */
+.due-list .row { align-items: center; }
+.due-list .row-text { font-family: var(--serif); line-height: 1.6; }
+.due-list .row-actions { margin: 0; opacity: 1; }
+.rate-row { margin: 12px 0 0; }
+@media (max-width: 560px) {
+  .due-list .row { flex-direction: column; align-items: flex-start; gap: 8px; }
+}
 
 /* =========================================================
    반응형 (구조만 바뀌고 글자 크기는 고정)

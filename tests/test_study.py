@@ -357,3 +357,154 @@ def test_secret_key_is_persisted_when_env_missing(monkeypatch, tmp_path):
     first = app_module._secret_key()
     assert len(first) >= 32 and first == app_module._secret_key()
     assert (tmp_path / ".secret_key").exists()
+
+
+# ----- 오픽 질문 간격 반복 (다시 말해 볼 질문) -----
+def _fixed_score(monkeypatch, score):
+    monkeypatch.setattr(app_module.ai_feedback, "opic_feedback",
+                        lambda q, a: {"corrected": a, "feedback": "ok", "model_answer": "", "score": score})
+
+
+def _make_opic_due(uid, days_ago=1):
+    """복습 예정일과 답한 날을 과거로 옮겨 '오늘 다시 말해 볼 질문'으로 만든다."""
+    past = (db.datetime.now().date() - db.timedelta(days=days_ago)).strftime("%Y-%m-%d")
+    with db.get_conn() as conn:
+        conn.execute("UPDATE opic_srs SET next_review=?, answered_on=? WHERE user_id=?", (past, past, uid))
+
+
+def _opic_row(uid):
+    with db.get_conn() as conn:
+        return dict(conn.execute("SELECT * FROM opic_srs WHERE user_id=?", (uid,)).fetchone())
+
+
+def test_opic_score_maps_to_grade():
+    assert [db.opic_grade_for(s) for s in (0, 59, 60, 79, 80, 89, 90, 100)] == [0, 0, 3, 3, 4, 4, 5, 5]
+
+
+def test_opic_answer_is_scheduled_and_comes_back_when_due(monkeypatch):
+    c, uid = as_user()
+    _fixed_score(monkeypatch, 85)
+    q = content.opic_topic("집")["questions"][1]
+    res = c.post("/api/opic/answer", json={"topic": "집", "question": q["q"], "answer": "I live in a flat."}).get_json()
+    assert res["review"]["interval"] == 1 and res["review"]["days"] == 1 and res["due_count"] == 0
+    row = _opic_row(uid)
+    assert row["qkey"] == q["id"] and row["reps"] == 1 and row["last_score"] == 85
+
+    # 아직 예정일 전: 오늘 할 일에서는 '할 것 없음'
+    plan = {it["key"]: it for it in db.get_today_plan(uid=uid)["items"]}
+    assert plan["opic_review"]["goal"] == 0 and plan["opic_review"]["complete"]
+    assert c.get("/api/opic/due").get_json() == {"items": [], "count": 0}
+    assert "plan-row idle" in c.get("/").get_data(as_text=True)
+
+    # 예정일이 되면 홈과 오픽 화면에 나온다
+    _make_opic_due(uid)
+    due = c.get("/api/opic/due").get_json()
+    assert due["count"] == 1
+    item = due["items"][0]
+    assert item["question"] == q["q"] and item["question_kr"] == q["q_kr"] and item["topic"] == "집"
+    assert item["days_ago"] == 1 and item["guide"]["template"]
+    plan = {it["key"]: it for it in db.get_today_plan(uid=uid)["items"]}
+    assert plan["opic_review"]["remaining"] == 1 and not plan["opic_review"]["complete"]
+    home = c.get("/").get_data(as_text=True)
+    assert "오픽 다시 말하기" in home and "/opic#review" in home
+    assert "다시 말해 볼 질문" in c.get("/opic").get_data(as_text=True)
+
+    # 다시 답하면 간격이 1일 → 3일로 늘고, 오늘 할 일에서 끝난 것으로 센다
+    res = c.post("/api/opic/answer", json={"topic": "집", "question": q["q"], "answer": "I live in a flat."}).get_json()
+    assert res["review"]["interval"] == 3 and res["review"]["was_due"] and res["due_count"] == 0
+    plan = {it["key"]: it for it in db.get_today_plan(uid=uid)["items"]}
+    assert plan["opic_review"]["done"] == 1 and plan["opic_review"]["complete"]
+    expected = (db.datetime.now().date() + db.timedelta(days=3)).strftime("%Y-%m-%d")
+    assert _opic_row(uid)["next_review"] == expected
+
+
+def test_opic_same_day_repeats_do_not_stack_and_rating_overrides(monkeypatch):
+    c, uid = as_user()
+    _fixed_score(monkeypatch, 85)
+    q = content.opic_topic("집")["questions"][0]["q"]
+    body = {"topic": "집", "question": q, "answer": "I live in a flat."}
+    for _ in range(3):
+        res = c.post("/api/opic/answer", json=body).get_json()
+    assert res["review"]["interval"] == 1 and _opic_row(uid)["reps"] == 1      # 하루에 한 번만 자란다
+
+    _make_opic_due(uid)
+    assert c.post("/api/opic/answer", json=body).get_json()["review"]["interval"] == 3
+    # 직접 '어려웠어요'를 고르면 처음부터: 내일 다시
+    res = c.post("/api/opic/review", json={"topic": "집", "question": q, "grade": 0}).get_json()
+    assert res["review"]["interval"] == 0 and res["review"]["days"] == 1
+    row = _opic_row(uid)
+    assert row["reps"] == 0 and row["lapses"] == 1
+    assert row["next_review"] == (db.datetime.now().date() + db.timedelta(days=1)).strftime("%Y-%m-%d")
+    # 다시 '쉬웠어요'로 바꾸면 틀린 횟수도 되돌아간다
+    res = c.post("/api/opic/review", json={"topic": "집", "question": q, "grade": 5}).get_json()
+    assert res["review"]["interval"] == 3 and _opic_row(uid)["lapses"] == 0
+    assert db.count_reviewed_opic_today(uid=uid) == 1
+
+
+def test_opic_low_score_comes_back_tomorrow_and_resets(monkeypatch):
+    c, uid = as_user()
+    q = content.opic_topic("집")["questions"][0]["q"]
+    body = {"topic": "집", "question": q, "answer": "I live in a flat."}
+    _fixed_score(monkeypatch, 95)
+    c.post("/api/opic/answer", json=body)
+    _make_opic_due(uid)
+    c.post("/api/opic/answer", json=body)
+    _make_opic_due(uid)
+    assert c.post("/api/opic/answer", json=body).get_json()["review"]["interval"] > 3
+    _make_opic_due(uid)
+    _fixed_score(monkeypatch, 40)
+    res = c.post("/api/opic/answer", json=body).get_json()
+    assert res["review"]["grade"] == 0 and res["review"]["days"] == 1 and res["due_count"] == 0
+    assert _opic_row(uid)["reps"] == 0
+
+
+def test_opic_review_validation_and_user_separation(monkeypatch):
+    amy, amy_id = as_user("amy")
+    bob, bob_id = as_user("bob")
+    _fixed_score(monkeypatch, 85)
+    q = content.opic_topic("집")["questions"][0]["q"]
+    amy.post("/api/opic/answer", json={"topic": "집", "question": q, "answer": "I live in a flat."})
+    _make_opic_due(amy_id)
+    assert amy.get("/api/opic/due").get_json()["count"] == 1
+    assert bob.get("/api/opic/due").get_json()["count"] == 0
+    assert db.count_due_opic(uid=bob_id) == 0
+    # 답한 적 없는 질문은 평가할 수 없다
+    assert bob.post("/api/opic/review", json={"question": q, "grade": 4}).status_code == 404
+    assert amy.post("/api/opic/review", json={"question": q, "grade": 2}).status_code == 400
+    assert amy.post("/api/opic/review", json={"grade": 4}).status_code == 400
+    assert anon().get("/api/opic/due").status_code == 401
+    # AI 가 만든(은행에 없는) 질문도 일정에 들어간다
+    amy.post("/api/opic/answer", json={"topic": "여행", "question": "Tell me about a trip.", "answer": "I went."})
+    with db.get_conn() as conn:
+        keys = [r[0] for r in conn.execute("SELECT qkey FROM opic_srs WHERE user_id=? ORDER BY qkey", (amy_id,))]
+    assert len(keys) == 2 and any(k.startswith("h:") for k in keys)
+
+
+def test_existing_opic_answers_are_backfilled_once(tmp_path, monkeypatch):
+    """opic_srs 가 없던 DB: 답변 기록은 그대로 두고 복습 일정만 새로 만든다 (하루 3개씩 나눠서)."""
+    path = str(tmp_path / "old.db")
+    monkeypatch.setattr(db, "DB_PATH", path)
+    db.init_db()
+    uid = db.create_user("amy", HASH)
+    for i in range(7):
+        db.add_opic_answer("집", f"Question {i}?", "answer", score=50 + i * 5, uid=uid)
+    db.add_opic_answer("집", "Question 0?", "second answer", score=95, uid=uid)   # 같은 질문은 마지막 답변 기준
+    with db.get_conn() as conn:
+        conn.execute("DROP TABLE opic_srs")
+
+    db.init_db()
+    today = db.datetime.now().date()
+    with db.get_conn() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM opic_answers").fetchone()[0] == 8
+        rows = conn.execute("SELECT question, next_review, last_score FROM opic_srs WHERE user_id=? "
+                            "ORDER BY next_review, last_score", (uid,)).fetchall()
+    assert len(rows) == 7
+    days = [(db.datetime.strptime(r["next_review"], "%Y-%m-%d").date() - today).days for r in rows]
+    assert days == [0, 0, 0, 1, 1, 1, 2]
+    assert rows[0]["last_score"] == 55 and rows[-1]["question"] == "Question 0?" and rows[-1]["last_score"] == 95
+    assert db.count_due_opic(uid=uid) == 3
+
+    db.init_db()                                   # 다시 켜도 일정이 바뀌거나 겹치지 않는다
+    assert db.count_due_opic(uid=uid) == 3
+    with db.get_conn() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM opic_srs").fetchone()[0] == 7

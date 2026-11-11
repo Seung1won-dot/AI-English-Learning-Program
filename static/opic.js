@@ -1,4 +1,4 @@
-// opic.js — OPIC 모드 (질문 받기 → 타이핑/음성 답변 → AI 첨삭)
+// opic.js — OPIC 모드 (질문 받기 → 타이핑/음성 답변 → AI 첨삭 → 간격 반복으로 다시 말하기)
 // 공통 유틸(postJSON, show, esc …)은 common.js 에 있다.
 
 // ---- 요소 ----
@@ -55,6 +55,102 @@ function countWords() {
 }
 answerInput.addEventListener("input", countWords);
 
+// 질문 하나를 화면에 올린다 (새 질문 · 다시 말해 볼 질문 공통)
+function showQuestion(q, { speak = true } = {}) {
+  currentQuestion = q.question;
+  qText.textContent = q.question;
+  qKr.textContent = q.question_kr || "";
+  qSpeak.dataset.text = q.question;
+  show(questionBox, true);
+  show(answerCard, true);
+  show(resultBox, false);
+  answerInput.value = "";
+  countWords();
+  if (speak && window.speakText) window.speakText(q.question);
+}
+
+// ---- 다시 말해 볼 질문 (간격 반복) ----
+const dueSection = document.getElementById("review");
+const dueList = document.getElementById("opicDueList");
+const dueCount = document.getElementById("opicDueCount");
+const nextBlock = document.getElementById("opicNextBlock");
+const nextText = document.getElementById("opicNextText");
+const rateChips = document.querySelectorAll(".rate-chip");
+let dueItems = [];
+
+function agoLabel(days) {
+  return days <= 0 ? "오늘 답했어요" : days === 1 ? "어제 답했어요" : `${days}일 전에 답했어요`;
+}
+
+function renderDue(data) {
+  dueItems = data.items || [];
+  dueCount.textContent = data.count || 0;
+  dueList.innerHTML = dueItems.map((it, i) => `
+    <li class="row"><div class="row-body">
+      <div class="row-text">${esc(it.question)}</div>
+      <div class="row-meta tnum"><span>${esc(it.topic || "기타")}</span><span>${agoLabel(it.days_ago)}</span><span>지난 점수 ${Number(it.last_score) || 0}점</span></div>
+    </div>
+    <div class="row-actions"><button type="button" class="due-btn" data-i="${i}">다시 말하기</button></div></li>`).join("");
+  show(dueSection, dueItems.length > 0);
+}
+
+async function loadDue() {
+  try { renderDue(await getJSON("/api/opic/due")); } catch (e) { /* 목록을 못 불러와도 새 질문 연습은 그대로 쓴다 */ }
+}
+
+dueList.addEventListener("click", (e) => {
+  const btn = e.target.closest(".due-btn");
+  if (!btn) return;
+  const it = dueItems[Number(btn.dataset.i)];
+  if (!it) return;
+  topic = it.topic || topic;
+  topicChips.forEach((c) => {
+    const on = c.dataset.topic === topic;
+    c.classList.toggle("active", on);
+    c.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+  renderGuide({ tip: it.tip, ...(it.guide || {}) });
+  show(document.getElementById("opicQFallback"), false);
+  showQuestion(it);
+  questionBox.scrollIntoView({ behavior: "smooth", block: "center" });
+  answerInput.focus({ preventScroll: true });
+});
+
+function nextLabel(review) {
+  const when = review.days <= 1 ? "내일" : `${review.days}일 뒤에`;
+  return review.grade < 3
+    ? `${when} 다시 물어볼게요. 한 번 더 말해 보면 금방 익숙해져요.`
+    : `${when} 다시 물어볼게요. 잘할수록 간격이 길어져요.`;
+}
+
+function renderReview(review) {
+  show(nextBlock, Boolean(review));
+  if (!review) return;
+  nextText.textContent = nextLabel(review);
+  rateChips.forEach((c) => {
+    const on = Number(c.dataset.grade) === review.grade;
+    c.classList.toggle("active", on);
+    c.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+}
+
+rateChips.forEach((chip) => {
+  chip.addEventListener("click", async () => {
+    if (!currentQuestion) return;
+    try {
+      const data = await postJSON("/api/opic/review", {
+        topic, question: currentQuestion, grade: Number(chip.dataset.grade),
+      });
+      renderReview(data.review);
+      loadDue();
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  });
+});
+
+loadDue();
+
 // ---- 주제 선택 ----
 chipGroup(".opic-chip", (chip) => { topic = chip.dataset.topic; recentIds.length = 0; });
 
@@ -68,18 +164,8 @@ questionBtn.addEventListener("click", async () => {
     if (data.id) { recentIds.push(data.id); if (recentIds.length > 4) recentIds.shift(); }
     renderGuide(data);
     show(document.getElementById("opicQFallback"), !!data.fallback);
-    currentQuestion = data.question;
-    qText.textContent = data.question;
-    qKr.textContent = data.question_kr || "";
-    qSpeak.dataset.text = data.question;
-    show(questionBox, true);
-    show(answerCard, true);
-    show(resultBox, false);
-    answerInput.value = "";
-    countWords();
     questionBtn.dataset.idle = "다른 질문 받기";
-    // 실전처럼 질문을 읽어준다
-    if (window.speakText) window.speakText(data.question);
+    showQuestion(data);   // 실전처럼 질문을 읽어준다
   } catch (e) {
     showError(qError, e.message);
   } finally {
@@ -167,6 +253,8 @@ submitBtn.addEventListener("click", async () => {
     modelEl.textContent = data.model_answer || "";
     modelSpeak.dataset.text = data.model_answer || "";
     show(modelBlock, Boolean(data.model_answer));
+    renderReview(data.review);
+    loadDue();
     show(resultBox, true);
     resultBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
   } catch (e) {
