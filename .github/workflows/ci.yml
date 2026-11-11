@@ -10,16 +10,12 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        # 3.11 = Dockerfile 기준, 3.9 = README 의 최소 지원 버전
-        python-version: ["3.11", "3.9"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          # Dockerfile 과 같은 버전. (3.9 는 GitHub 실행 환경에서 더 제공되지 않아 뺐다)
+          python-version: "3.11"
           cache: pip
       - name: 의존성 설치
         run: pip install -r requirements.txt
