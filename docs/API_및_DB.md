@@ -32,7 +32,9 @@ English World 서버([`app.py`](../app.py))가 제공하는 API와 SQLite 테이
 | `POST` | `/api/toeic/answer` | 풀이 결과 저장 → `{is_correct}` |
 | `GET`  | `/api/toeic/wrong` | 다시 풀어볼 오답 목록 (다시 맞히면 제외) |
 | `POST` | `/api/opic/question` | `{topic}` → 오픽 질문 (영어 + 한국어 번역) |
-| `POST` | `/api/opic/answer` | `{topic, question, answer}` → 첨삭/모범답변/점수 + 저장 |
+| `POST` | `/api/opic/answer` | `{topic, question, answer}` → 첨삭/모범답변/점수 + 저장 + 다음 복습일(`review`) |
+| `GET`  | `/api/opic/due` | 오늘 다시 말해 볼 오픽 질문(최대 5개) + 남은 개수 |
+| `POST` | `/api/opic/review` | `{topic, question, grade}` (grade 0·3·4·5) → 방금 답한 질문의 다음 복습일을 직접 고른 평가로 다시 잡음 |
 | `GET`  | `/api/review?kind=words\|sentences` | 복습 카드 데이터 |
 | `GET`  | `/api/quiz` | 오늘 복습할 단어(SRS) + 객관식 보기 4개 |
 | `POST` | `/api/quiz/answer` | `{id, correct}` → 박스/다음 복습일 갱신 |
@@ -63,6 +65,8 @@ English World 서버([`app.py`](../app.py))가 제공하는 API와 SQLite 테이
 | mode | 학습 모드 태그 |
 
 **opic_answers** — 오픽 답변 연습 (주제·질문·내답변·교정·피드백·모범답변·점수)
+
+**opic_srs** — 답한 오픽 질문의 '다시 말하기' 일정 (사용자·질문마다 1행). 단어와 같은 SM-2(`ease`/`interval`/`reps`)를 쓰고, 점수 90↑=쉬움 · 80↑=맞힘 · 60↑=어렵게 맞힘 · 그 아래=다시(내일). 같은 날 여러 번 답해도 간격은 한 번만 자랍니다. 이 테이블이 처음 생길 때 이미 있던 답변도 일정에 넣습니다(점수 낮은 순으로 하루 3개씩).
 
 **toeic_quiz_log** — 토익 Part 5 풀이 기록 (문제·보기·내답·정답·해설·정오)
 

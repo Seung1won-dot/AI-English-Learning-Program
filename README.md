@@ -1,6 +1,6 @@
 # English World — AI 영어 학습 트래커
 
-토익·오픽을 준비하는 친구들이 각자 계정으로 매일 쓰는 영어 학습 웹앱입니다. 직접 쓴 토익 빈출 어휘 360개 · Part 5 문제 200개(해설 포함) · 오픽 질문 89개를 담았고, 홈에서 "오늘 할 일"을 보여 주며, 단어와 오답은 간격 반복(SM-2)으로 다시 나옵니다.
+토익·오픽을 준비하는 친구들이 각자 계정으로 매일 쓰는 영어 학습 웹앱입니다. 직접 쓴 토익 빈출 어휘 360개 · Part 5 문제 200개(해설 포함) · 오픽 질문 89개를 담았고, 홈에서 "오늘 할 일"을 보여 주며, 단어·오답·오픽 질문은 간격 반복(SM-2)으로 다시 나옵니다.
 
 | 항목 | 내용 |
 |---|---|
@@ -23,16 +23,20 @@
 
 <table>
   <tr>
-    <td width="50%" valign="top"><b>홈 — 학습 모드 선택</b><br>모드 카드 + 오늘 학습 요약<br><img src="docs/screenshots/01_home.png" alt="홈"></td>
-    <td width="50%" valign="top"><b>TOEIC</b><br>빈출 단어 + Part 5<br><img src="docs/screenshots/02_toeic.png" alt="TOEIC"></td>
+    <td width="50%" valign="top"><b>홈 — 오늘 할 일</b><br>목표 대비 진행률 + 복습할 것 + 연속 학습일<br><img src="docs/screenshots/01_home.png" alt="홈 — 오늘 할 일 목록"></td>
+    <td width="50%" valign="top"><b>TOEIC</b><br>Part 5 유형별 문제 + 빈출 어휘<br><img src="docs/screenshots/02_toeic.png" alt="TOEIC — Part 5 문제 풀이"></td>
   </tr>
   <tr>
-    <td valign="top"><b>OPIC</b><br>질문 → 말하기 → AI 첨삭<br><img src="docs/screenshots/03_opic.png" alt="OPIC"></td>
-    <td valign="top"><b>회화</b><br>오늘 학습 + AI 프리토킹<br><img src="docs/screenshots/04_talk.png" alt="회화"></td>
+    <td valign="top"><b>OPIC</b><br>다시 말해 볼 질문 + 주제별 질문 은행<br><img src="docs/screenshots/03_opic.png" alt="OPIC — 다시 말해 볼 질문과 주제 선택"></td>
+    <td valign="top"><b>회화</b><br>문장 첨삭 + AI 프리토킹<br><img src="docs/screenshots/04_talk.png" alt="회화 — 문장 첨삭"></td>
   </tr>
   <tr>
-    <td valign="top"><b>학습 기록</b><br>날짜별 · 모드별 필터<br><img src="docs/screenshots/05_history.png" alt="학습 기록"></td>
+    <td valign="top"><b>학습 기록</b><br>약점 분석 + 날짜별 · 모드별 기록<br><img src="docs/screenshots/05_history.png" alt="학습 기록 — 유형별 정답률"></td>
     <td valign="top"><b>단어 퀴즈</b><br>간격 반복(SRS)으로 모든 모드의 단어 통합 복습<br><img src="docs/screenshots/06_quiz.png" alt="퀴즈"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>OPIC 다시 말하기</b><br>답한 질문이 점수에 따라 1일 → 3일 → 점점 길게 다시 나옴<br><img src="docs/screenshots/07_opic_review.png" alt="OPIC — 다시 답한 뒤 다음에 다시 말해 볼 날 안내"></td>
+    <td valign="top"></td>
   </tr>
 </table>
 
@@ -41,10 +45,10 @@
 | 화면 | 할 수 있는 것 |
 |---|---|
 | 계정 `/signup` `/login` `/account` | 아이디+비밀번호 가입(선택: 초대 코드) · 기록은 사람마다 따로 · 하루 목표(새 단어·Part 5·오픽)와 토익 목표 점수대 설정 |
-| 홈 `/` | **오늘 할 일** — 단어 복습 · 새 단어 · Part 5 · 오답 복습 · 오픽 답변을 목표 대비 진행률로 · 연속 학습일 · 약한 유형 |
+| 홈 `/` | **오늘 할 일** — 단어 복습 · 새 단어 · Part 5 · 오답 복습 · 오픽 답변 · 오픽 다시 말하기를 목표 대비 진행률로 · 연속 학습일 · 약한 유형 |
 | TOEIC `/toeic` | **Part 5 문제 은행 200개** — 10개 유형 × 3단계 난이도로 골라 풀기, 안 푼 문제 우선, 모든 문제 한국어 해설 · 틀린 문제는 **오답 복습** 큐로 · **빈출 어휘 360개**(600/800/900점대, 품사·예문·해석)를 하루 목표만큼 담기 |
 | 모의고사 `/toeic/test` | Part 5 10/20/30문제를 **시간 제한**(문제당 24초) 안에 풀고 한 번에 채점 · 유형별 결과 · 문제별 해설 |
-| OPIC `/opic` | 17개 주제(기본·설문·돌발·롤플레이) **질문 은행 89개** · 질문마다 팁 · 주제별 답변 틀·표현·예시 답변 · 말하기(음성인식)/타이핑 답변 · 첨삭과 분량 피드백 |
+| OPIC `/opic` | 17개 주제(기본·설문·돌발·롤플레이) **질문 은행 89개** · 질문마다 팁 · 주제별 답변 틀·표현·예시 답변 · 말하기(음성인식)/타이핑 답변 · 첨삭과 분량 피드백 · **다시 말해 볼 질문** — 답한 질문은 점수(또는 직접 고른 "어려웠어요~쉬웠어요")에 따라 내일 → 3일 → 점점 길게 다시 나옴 ([화면](docs/screenshots/07_opic_review.png)) |
 | 단어 퀴즈 `/quiz` · 카드 `/review` | **SM-2 간격 반복** — 맞히면 1일 → 3일 → 점점 길게, 틀리면 오늘 다시 · 객관식(같은 품사 보기)/주관식 |
 | 기록 `/history` | **약점 분석**(Part 5 유형별 정답률, 단어 퀴즈 정답률, 오픽 주제별 평균) · 모의고사 기록 · 날짜별·모드별 학습 기록 |
 | 단어 암기 `/vocab` · 회화 `/talk` | 모르는 단어 직접 추가(AI 정리) · PDF 단어장 · 문장 첨삭 · AI 프리토킹 |
@@ -98,7 +102,7 @@ python scripts/import_wordbook.py "내단어장.pdf"
 python -m pytest -q
 ```
 
-AI 키 없이 목업 모드 + 임시 DB 로 계정·사용자별 분리·콘텐츠 형식·간격 반복·모의고사·전체 API 를 검증합니다.
+AI 키 없이 목업 모드 + 임시 DB 로 계정·사용자별 분리·콘텐츠 형식·간격 반복·모의고사·전체 API 를 검증합니다. 푸시·PR 때는 GitHub Actions(`.github/workflows/ci.yml`)가 같은 테스트와 콘텐츠 형식 검사를 돌립니다.
 
 ### 배포
 
@@ -139,9 +143,9 @@ AI-English-Learning-Program/
 - ~~단어 퀴즈(객관식) 채점 모드~~ — 완료 (2026-07)
 - ~~토익 오답 다시 풀기~~ — 완료 (2026-07)
 - ~~틀린 문법 유형별 통계 · 사용자별 계정~~ — 완료 (2026-11)
+- ~~오픽 답변도 간격 반복 복습에 편입~~ — 완료 (2026-11)
 - Part 6·7(장문) 문제, 듣기(LC) 연습
 - 학습 알림
-- 오픽 답변도 간격 반복 복습에 편입
 
 ## 라이선스
 
