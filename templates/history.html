@@ -82,6 +82,9 @@
       <label for="datePicker">날짜</label>
       <input type="date" id="datePicker" min="{{ history[-1].date }}" max="{{ history[0].date }}" />
       <button type="button" id="clearDate">전체 날짜</button>
+      {% if stats.total_words %}
+        <a class="btn push" href="/history/words.csv" download>{{ icon("download") }}단어 CSV 내려받기</a>
+      {% endif %}
     </div>
     <div class="date-chips">
       {% for day in history %}

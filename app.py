@@ -36,7 +36,9 @@ API (JSON, 로그인 필요) — 주요 항목
 배포:  gunicorn app:app  (Procfile / Dockerfile 참고)
 """
 
+import csv
 import hmac
+import io
 import os
 import random
 import re
@@ -473,6 +475,37 @@ def history():
         stats=db.get_stats(uid=uid()),
         weakness=db.get_weakness(uid=uid()),
         tests=db.get_mock_tests(uid=uid(), limit=10),
+    )
+
+
+# 스프레드시트는 = + - @ 로 시작하는 칸을 수식으로 실행한다. 사용자가 적은 단어·뜻이
+# 그대로 들어가는 파일이므로, 그런 칸은 앞에 작은따옴표를 붙여 글자로만 읽히게 한다.
+_CSV_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_cell(value):
+    text = str(value or "")
+    return "'" + text if text.startswith(_CSV_FORMULA_START) else text
+
+
+@app.route("/history/words.csv")
+def history_words_csv():
+    """내가 저장한 단어 전부를 CSV 파일로 내려받는다 (엑셀·구글 시트·Anki 로 가져가기)."""
+    mode_label = {"toeic": "TOEIC", "opic": "OPIC", "talk": "회화", "vocab": "단어"}
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow(["날짜", "모드", "단어", "뜻", "발음", "예문", "예문 해석"])
+    for w in db.get_all_words(uid=uid()):
+        writer.writerow([
+            w["date"], mode_label.get(w["mode"], w["mode"]),
+            _csv_cell(w["word"]), _csv_cell(w["meaning"]), _csv_cell(w["pronunciation"]),
+            _csv_cell(w["example"]), _csv_cell(w["example_kr"]),
+        ])
+    # 맨 앞의 BOM(\ufeff)이 있어야 엑셀이 한글을 깨뜨리지 않고 연다
+    return Response(
+        "\ufeff" + buf.getvalue(),
+        mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="english-world-words-{db.today_str()}.csv"'},
     )
 
 

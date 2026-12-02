@@ -48,6 +48,41 @@ def test_vocab_word_saved_and_history_renders(client):
     assert client.get("/history").status_code == 200
 
 
+def test_words_csv_download(client):
+    client.post("/api/word", json={"word": "memorize", "meaning": "암기하다", "mode": "vocab"})
+    # = 로 시작하는 칸은 스프레드시트가 수식으로 실행하지 않도록 작은따옴표가 붙어야 한다
+    client.post("/api/word", json={"word": "=SUM(A1)", "meaning": "수식처럼 보이는 단어", "mode": "toeic"})
+
+    res = client.get("/history/words.csv")
+    assert res.status_code == 200
+    assert res.mimetype == "text/csv"
+    assert "attachment" in res.headers["Content-Disposition"]
+
+    text = res.data.decode("utf-8")
+    assert text.startswith("\ufeff날짜,모드,단어,뜻")  # BOM + 머리글 (엑셀 한글 깨짐 방지)
+    lines = text.splitlines()
+    assert len(lines) == 3
+    assert "memorize" in lines[1] and "암기하다" in lines[1] and ",단어," in lines[1]
+    assert "'=SUM(A1)" in lines[2] and ",TOEIC," in lines[2]
+
+
+def test_words_csv_only_has_my_words(client):
+    """다른 사람이 저장한 단어는 내 파일에 들어오지 않는다."""
+    other = db.create_user("other", TEST_HASH)
+    db.add_word("secret", "남의 단어", mode="vocab", uid=other)
+    client.post("/api/word", json={"word": "mine", "meaning": "내 단어", "mode": "vocab"})
+
+    text = client.get("/history/words.csv").data.decode("utf-8")
+    assert "mine" in text
+    assert "secret" not in text
+
+
+def test_words_csv_requires_login():
+    app_module.app.config["TESTING"] = True
+    res = app_module.app.test_client().get("/history/words.csv")
+    assert res.status_code in (302, 401)
+
+
 def test_old_chat_redirects_to_talk(client):
     res = client.get("/chat")
     assert res.status_code == 302

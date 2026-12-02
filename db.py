@@ -824,6 +824,15 @@ def get_week_activity(days=7, uid=LEGACY_UID):
     ]
 
 
+def get_all_words(uid=LEGACY_UID):
+    """저장한 단어 전부 (오래된 것부터) — 단어장 내려받기용."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT date, mode, word, meaning, pronunciation, example, example_kr "
+            "FROM words WHERE user_id=? ORDER BY date ASC, id ASC", (uid,)).fetchall()
+    return [dict(r) for r in rows]
+
+
 def get_history(limit_days=60, uid=LEGACY_UID):
     """날짜별로 묶은 학습 기록 (최신 날짜 순)."""
     with get_conn() as conn:
