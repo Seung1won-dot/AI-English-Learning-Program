@@ -1,7 +1,8 @@
 FROM python:3.11-slim
 
 WORKDIR /app
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DB_PATH=/data/learning.db PORT=8000
+# TZ: "오늘 할 일"·연속 학습일·복습 기한을 한국 시간 기준으로 넘긴다 (기본은 UTC 라 오전 9시에 넘어간다)
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DB_PATH=/data/learning.db PORT=8000 TZ=Asia/Seoul
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt

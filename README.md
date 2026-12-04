@@ -64,7 +64,7 @@
 
 ### 사전 요구사항
 
-- Python 3.9 이상 (Docker 이미지는 Python 3.11 기준)
+- Python 3.9 이상에서 동작 (자동 검사와 Docker 이미지는 Python 3.11 기준)
 - (선택) AI 키 — `.env.example` 을 `.env` 로 복사해 `GROQ_API_KEY`(무료) 또는 `OPENAI_API_KEY` 하나만 채웁니다. 비워 두면 목업 모드로 동작합니다.
 
 ### 가장 쉬운 방법 (Windows)

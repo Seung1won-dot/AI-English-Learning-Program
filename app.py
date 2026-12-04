@@ -54,14 +54,19 @@ from flask import (Flask, Response, abort, flash, g, jsonify, redirect, render_t
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
-import ai_feedback
-import content
-import db
-
+# .env 는 아래 모듈들이 import 될 때 읽는 값(DB_PATH, AI_TIMEOUT_SECONDS)에도 쓰이므로 먼저 읽는다
 load_dotenv()
 
+import ai_feedback  # noqa: E402
+import content  # noqa: E402
+import db  # noqa: E402
+
 app = Flask(__name__)
-app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+# X-Forwarded-* 헤더는 앞에 프록시가 있을 때만 믿는다. 프록시 없이 직접 열어 둔 서버에서 믿으면
+# 클라이언트가 헤더를 바꿔 로그인 실패 제한(IP 기준)을 피할 수 있다. Render·Railway 등은 TRUSTED_PROXIES=1.
+_TRUSTED_PROXIES = int(os.environ.get("TRUSTED_PROXIES", "0") or 0)
+if _TRUSTED_PROXIES > 0:
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=_TRUSTED_PROXIES, x_proto=_TRUSTED_PROXIES, x_host=_TRUSTED_PROXIES)
 app.config["MAX_CONTENT_LENGTH"] = 256 * 1024
 if os.path.dirname(db.DB_PATH):
     os.makedirs(os.path.dirname(db.DB_PATH), exist_ok=True)
@@ -133,7 +138,10 @@ def _client_ip():
 def _login_blocked():
     now = time.time()
     fails = [t for t in _LOGIN_FAILS.get(_client_ip(), []) if now - t < LOGIN_WINDOW]
-    _LOGIN_FAILS[_client_ip()] = fails
+    if fails:
+        _LOGIN_FAILS[_client_ip()] = fails
+    else:
+        _LOGIN_FAILS.pop(_client_ip(), None)  # 기한이 지난 기록은 지워 사전이 계속 커지지 않게 한다
     return len(fails) >= LOGIN_MAX_FAILS
 
 

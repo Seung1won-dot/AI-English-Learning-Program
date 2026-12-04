@@ -131,6 +131,32 @@ def test_login_rate_limit():
     assert "너무 많아요" in res.get_data(as_text=True)
 
 
+def test_login_rate_limit_ignores_spoofed_forwarded_header():
+    """프록시를 믿도록 설정하지 않았으면 X-Forwarded-For 를 바꿔도 실패 제한을 피할 수 없다."""
+    db.create_user("amy", HASH)
+    c = anon()
+    token = csrf(c, "/login")
+    for _ in range(app_module.LOGIN_MAX_FAILS):
+        c.post("/login", data={"csrf": token, "username": "amy", "password": "wrong-pass"})
+    res = c.post("/login", data={"csrf": token, "username": "amy", "password": "password123"},
+                 headers={"X-Forwarded-For": "203.0.113.9"})
+    assert res.status_code == 400
+    assert "너무 많아요" in res.get_data(as_text=True)
+
+
+def test_expired_login_failures_are_forgotten(monkeypatch):
+    db.create_user("amy", HASH)
+    c = anon()
+    token = csrf(c, "/login")
+    c.post("/login", data={"csrf": token, "username": "amy", "password": "wrong-pass"})
+    assert app_module._LOGIN_FAILS
+    real = app_module.time.time
+    monkeypatch.setattr(app_module.time, "time", lambda: real() + app_module.LOGIN_WINDOW + 1)
+    c.get("/login")
+    c.post("/login", data={"csrf": token, "username": "amy", "password": "password123"})
+    assert not app_module._LOGIN_FAILS
+
+
 def test_account_goals_and_password():
     c, uid = as_user()
     token = csrf(c, "/account")

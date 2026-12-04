@@ -1,7 +1,8 @@
 """PDF 단어장을 파싱해 learning.db 의 wordbook 테이블에 적재한다.
 
 사용법:
-    .venv\\Scripts\\python.exe scripts\\import_wordbook.py "C:\\path\\to\\단어장.pdf"
+    python scripts/import_wordbook.py "단어장.pdf"
+    (Windows: .venv\\Scripts\\python.exe scripts\\import_wordbook.py "C:\\path\\to\\단어장.pdf")
 
 PDF 형식: 표 4열 (No. | 영단어 | 뜻 | 예문/해석) — 예문 셀은 영어 예문 줄 +
 한국어 해석 줄로 구성. (pdfplumber 필요: pip install pdfplumber)
@@ -16,12 +17,16 @@ import sys
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import db
+from dotenv import load_dotenv
+
+load_dotenv()  # db 가 import 될 때 DB_PATH 를 읽으므로 먼저 읽는다
+
+import db  # noqa: E402
 
 try:
     import pdfplumber
 except ImportError:
-    sys.exit("pdfplumber 가 필요합니다:  .venv\\Scripts\\python.exe -m pip install pdfplumber")
+    sys.exit("pdfplumber 가 필요합니다:  python -m pip install pdfplumber")
 
 HANGUL = re.compile(r"[가-힣]")
 
