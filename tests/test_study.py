@@ -534,3 +534,20 @@ def test_existing_opic_answers_are_backfilled_once(tmp_path, monkeypatch):
     assert db.count_due_opic(uid=uid) == 3
     with db.get_conn() as conn:
         assert conn.execute("SELECT COUNT(*) FROM opic_srs").fetchone()[0] == 7
+
+
+def test_password_change_logs_out_other_devices():
+    """비밀번호를 바꾸면 그 기기는 그대로, 다른 기기에 남아 있던 로그인은 끊긴다."""
+    db.create_user("amy", HASH)
+    here, there = anon(), anon()
+    for c in (here, there):
+        c.post("/login", data={"csrf": csrf(c, "/login"), "username": "amy", "password": "password123"})
+        assert c.get("/account").status_code == 200
+
+    res = here.post("/account", data={"csrf": csrf(here, "/account"), "action": "password",
+                                      "current": "password123", "new": "newpass456", "new2": "newpass456"})
+    assert res.status_code == 302
+    assert here.get("/account").status_code == 200
+    gone = there.get("/account")
+    assert gone.status_code == 302 and "/login" in gone.headers["Location"]
+    assert there.get("/api/quiz").status_code == 401

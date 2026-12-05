@@ -37,6 +37,7 @@ API (JSON, 로그인 필요) — 주요 항목
 """
 
 import csv
+import hashlib
 import hmac
 import io
 import os
@@ -188,6 +189,13 @@ def guard():
         g.user = db.get_user(uid)
         if g.user is None:
             session.pop("uid", None)
+        elif "pw" not in session:
+            # 이 기능이 생기기 전에 로그인한 세션: 지금 비밀번호 기준으로 표시만 붙인다
+            session["pw"] = _pw_mark(g.user)
+        elif not hmac.compare_digest(session["pw"], _pw_mark(g.user)):
+            # 로그인한 뒤 비밀번호가 바뀌었다 → 다른 기기에 남아 있던 로그인은 끊는다
+            session.clear()
+            g.user = None
 
     if request.path.startswith(PUBLIC_PATHS) or request.path.startswith(AUTH_PATHS):
         return None
@@ -231,10 +239,16 @@ def _invite_code():
     return os.getenv("INVITE_CODE", "").strip()
 
 
+def _pw_mark(user):
+    """세션이 어느 비밀번호로 로그인했는지 가리는 표시. 비밀번호를 바꾸면 값이 달라진다."""
+    return hashlib.sha256(user["password_hash"].encode()).hexdigest()[:16]
+
+
 def _login_user(user):
     session.clear()
     session.permanent = True
     session["uid"] = user["id"]
+    session["pw"] = _pw_mark(user)
     _csrf_token()
 
 
@@ -340,7 +354,8 @@ def account():
                 error = "새 비밀번호 확인이 일치하지 않아요."
             else:
                 db.update_password(uid(), hash_password(new))
-                flash("비밀번호를 바꿨어요.")
+                session["pw"] = _pw_mark(db.get_user(uid()))  # 지금 이 기기는 로그인 유지
+                flash("비밀번호를 바꿨어요. 다른 기기에서는 다시 로그인해야 해요.")
                 return redirect(url_for("account"))
         else:
             error = "알 수 없는 요청이에요."
