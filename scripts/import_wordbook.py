@@ -73,7 +73,7 @@ if __name__ == "__main__":
 
     db.init_db()
     inserted = db.import_wordbook(entries)
-    stats = db.wordbook_stats()
+    stats = db.wordbook_stats(uid=db.LEGACY_UID)  # '가져감'은 첫 계정(id 1) 기준으로 보여 준다
     print(f"새로 적재: {inserted}개 (중복 제외)")
     print(f"단어장 현황: 전체 {stats['total']}개 · 가져감 {stats['added']}개 · 남음 {stats['remaining']}개")
     print("이제 웹의 [단어] 페이지에서 '새 단어 가져오기'로 매일 조금씩 꺼내 외우세요.")

@@ -10,7 +10,7 @@
       <p>내 단어·오답·연속 학습 기록은 계정마다 따로 저장돼요.</p>
     </header>
 
-    <form class="surface auth-form" method="post" action="{{ url_for('login') }}" novalidate>
+    <form class="surface auth-form" method="post" action="{{ url_for('auth.login') }}" novalidate>
       <input type="hidden" name="csrf" value="{{ csrf_token() }}" />
       <input type="hidden" name="next" value="{{ next_url }}" />
       {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
@@ -28,7 +28,7 @@
 
     <p class="auth-alt">
       {% if first_run %}아직 계정이 없어요. 처음 가입하는 사람이 기존 학습 기록을 이어받습니다.{% else %}처음이신가요?{% endif %}
-      <a href="{{ url_for('signup') }}">가입하기</a>
+      <a href="{{ url_for('auth.signup') }}">가입하기</a>
     </p>
   </section>
 {% endblock %}

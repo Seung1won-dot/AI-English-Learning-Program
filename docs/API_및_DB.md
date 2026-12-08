@@ -1,6 +1,6 @@
 # API와 DB 스키마
 
-English World 서버([`app.py`](../app.py))가 제공하는 API와 SQLite 테이블([`db.py`](../db.py)) 구조를 정리한 문서입니다.
+English World 서버([`app.py`](../app.py) + [`routes/`](../routes))가 제공하는 API와 SQLite 테이블([`db.py`](../db.py)) 구조를 정리한 문서입니다.
 
 [← README로 돌아가기](../README.md)
 
@@ -82,3 +82,13 @@ English World 서버([`app.py`](../app.py))가 제공하는 API와 SQLite 테이
 | added, added_at | 학습 목록으로 가져갔는지 여부, 가져간 날짜 |
 
 기존 DB에 컬럼이 없으면 시작할 때 `ALTER TABLE` 로 자동 추가하므로(SRS·모드 컬럼), 예전 기록도 그대로 이어서 쓸 수 있습니다.
+
+**인덱스** — 시작할 때 `CREATE INDEX IF NOT EXISTS` 로 만듭니다 (이미 있으면 그대로).
+
+| 인덱스 | 쓰는 곳 |
+|--------|---------|
+| `idx_<테이블>_user_date` — words · sentences · opic_answers · toeic_quiz_log `(user_id, date)` | 오늘 한 것 · 날짜별 기록 |
+| `idx_words_user_review` — words `(user_id, next_review)` | 오늘 복습할 단어 |
+| `idx_toeic_quiz_log_user_qid` — toeic_quiz_log `(user_id, qid)` | 문제별 풀이 횟수 (안 푼 문제 우선) |
+| `idx_opic_srs_due` — opic_srs `(user_id, next_review)` | 오늘 다시 말해 볼 오픽 질문 |
+| `idx_review_user_date` — review_log `(user_id, date)` | 오늘 복습량 · 최근 정답률 |

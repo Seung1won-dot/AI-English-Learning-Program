@@ -86,11 +86,18 @@ def current_provider_label():
 AI_TIMEOUT_SECONDS = float(os.getenv("AI_TIMEOUT_SECONDS", "25"))
 
 
+# 클라이언트는 (키, 주소)마다 하나만 만들어 계속 쓴다. 호출마다 새로 만들면 연결(HTTPS)도 매번 새로 맺는다.
+_CLIENTS = {}
+
+
 def _client(api_key, base_url):
-    kwargs = {"api_key": api_key, "timeout": AI_TIMEOUT_SECONDS, "max_retries": 1}
-    if base_url:
-        kwargs["base_url"] = base_url
-    return OpenAI(**kwargs)
+    cache_key = (api_key, base_url)
+    if cache_key not in _CLIENTS:
+        kwargs = {"api_key": api_key, "timeout": AI_TIMEOUT_SECONDS, "max_retries": 1}
+        if base_url:
+            kwargs["base_url"] = base_url
+        _CLIENTS[cache_key] = OpenAI(**kwargs)
+    return _CLIENTS[cache_key]
 
 
 def _chat_json(system_prompt, user_content):

@@ -9,9 +9,11 @@ import pytest
 
 import db
 import app as app_module
+from routes import auth
 
 
-TEST_HASH = app_module.hash_password("password123")
+TEST_HASH = auth.hash_password("password123")
+UID = 1  # client 픽스처가 만드는 첫 계정의 id
 
 
 @pytest.fixture(autouse=True)
@@ -43,7 +45,7 @@ def test_pages_render(client, path):
 def test_vocab_word_saved_and_history_renders(client):
     res = client.post("/api/word", json={"word": "memorize", "meaning": "암기하다", "mode": "vocab"})
     assert res.status_code == 200
-    assert db.get_today_items(mode="vocab")["words"][0]["mode"] == "vocab"
+    assert db.get_today_items(mode="vocab", uid=UID)["words"][0]["mode"] == "vocab"
     # vocab 모드 항목이 있어도 기록 페이지가 렌더링되어야 한다 (모드 라벨 매핑 누락 방지)
     assert client.get("/history").status_code == 200
 
@@ -113,7 +115,7 @@ def test_toeic_question_and_answer_flow(client):
     assert data["is_correct"] is True
 
     # 날짜별 기록에 저장되었는지
-    day = db.get_history(limit_days=5)[0]
+    day = db.get_history(limit_days=5, uid=UID)[0]
     assert day["toeic"][0]["is_correct"] == 1
 
 
@@ -127,7 +129,7 @@ def test_word_saved_with_toeic_mode(client):
         "word": "invoice", "meaning": "송장", "mode": "toeic",
     })
     assert res.status_code == 200
-    assert db.get_today_items(mode="toeic")["words"][0]["word"] == "invoice"
+    assert db.get_today_items(mode="toeic", uid=UID)["words"][0]["word"] == "invoice"
 
 
 # ----- OPIC -----
@@ -150,7 +152,7 @@ def test_opic_answer_flow(client):
     assert data["corrected"]
     assert 0 <= data["score"] <= 100
 
-    day = db.get_history(limit_days=5)[0]
+    day = db.get_history(limit_days=5, uid=UID)[0]
     assert len(day["opic"]) == 1
     assert day["opic"][0]["topic"] == "자기소개"
 
@@ -168,14 +170,14 @@ def test_duplicate_word_rejected(client):
     data = res.get_json()
     assert data["duplicate"] is True
     # 저장은 1건만
-    assert len(db.get_today_items()["words"]) == 1
+    assert len(db.get_today_items(uid=UID)["words"]) == 1
 
 
 def test_delete_word_api(client):
     res = client.post("/api/word", json={"word": "typo", "meaning": "오타"})
     wid = res.get_json()["id"]
     assert client.delete(f"/api/word/{wid}").status_code == 200
-    assert db.get_today_items()["words"] == []
+    assert db.get_today_items(uid=UID)["words"] == []
     assert client.delete(f"/api/word/{wid}").status_code == 404
 
 
@@ -231,7 +233,7 @@ def test_toeic_wrong_list(client):
 def test_sentence_defaults_to_talk_mode(client):
     res = client.post("/api/sentence", json={"sentence": "i like coffee"})
     assert res.status_code == 200
-    assert db.get_today_items(mode="talk")["sentences"][0]["mode"] == "talk"
+    assert db.get_today_items(mode="talk", uid=UID)["sentences"][0]["mode"] == "talk"
 
 
 def test_unknown_page_renders_404(client):

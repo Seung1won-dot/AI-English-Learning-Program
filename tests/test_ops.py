@@ -10,9 +10,10 @@ import pytest
 import ai_feedback
 import db
 import app as app_module
+from routes import auth, common
 
 
-TEST_HASH = app_module.hash_password("password123")
+TEST_HASH = auth.hash_password("password123")
 
 
 @pytest.fixture(autouse=True)
@@ -20,7 +21,7 @@ def mock_env(tmp_path, monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "test.db"))
-    monkeypatch.setattr(app_module, "_AI_CALLS", {})
+    monkeypatch.setattr(common, "_AI_CALLS", {})
     db.init_db()
 
 
@@ -78,28 +79,28 @@ def test_signup_too_long_password_message():
     c.get("/signup")
     with c.session_transaction() as s:
         token = s["csrf"]
-    long_pw = "a" * (app_module.MAX_PASSWORD + 1)
+    long_pw = "a" * (auth.MAX_PASSWORD + 1)
     res = c.post("/signup", data={"csrf": token, "username": "longpw", "password": long_pw, "confirm": long_pw})
-    assert f"{app_module.MAX_PASSWORD}자 이하" in res.get_data(as_text=True)
+    assert f"{auth.MAX_PASSWORD}자 이하" in res.get_data(as_text=True)
     assert db.get_user_by_name("longpw") is None
 
 
 # ----- AI 호출 제한 -----
 def test_ai_calls_not_limited_in_mock_mode(client, monkeypatch):
-    monkeypatch.setattr(app_module, "AI_MAX_CALLS", 2)
+    monkeypatch.setattr(common, "AI_MAX_CALLS", 2)
     for _ in range(5):
         assert client.post("/api/sentence", json={"sentence": "I goes to school."}).status_code == 200
 
 
 def test_ai_calls_limited_per_user_when_real_ai(client, monkeypatch):
-    monkeypatch.setattr(app_module, "AI_MAX_CALLS", 2)
+    monkeypatch.setattr(common, "AI_MAX_CALLS", 2)
     monkeypatch.setattr(ai_feedback, "is_using_real_ai", lambda: True)
     payload = {"sentence": "I goes to school."}
     assert client.post("/api/sentence", json=payload).status_code == 200
     assert client.post("/api/sentence", json=payload).status_code == 200
     res = client.post("/api/sentence", json=payload)
     assert res.status_code == 429
-    assert res.headers["Retry-After"] == str(app_module.AI_WINDOW)
+    assert res.headers["Retry-After"] == str(common.AI_WINDOW)
 
     # 다른 사람의 한도는 따로 센다
     other = app_module.app.test_client()

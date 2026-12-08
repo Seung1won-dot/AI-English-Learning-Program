@@ -115,7 +115,8 @@ AI 키 없이 목업 모드 + 임시 DB 로 계정·사용자별 분리·콘텐�
 
 ```text
 AI-English-Learning-Program/
-├─ app.py             Flask 서버 (계정 · 페이지 라우트 + API)
+├─ app.py             Flask 서버 진입점 (앱 설정 · 블루프린트 등록 · 상태 확인 · 오류 화면)
+├─ routes/            주소별 코드 (블루프린트): auth(계정·접근 보호) · pages(화면) · api_words · api_toeic · api_opic · api_talk · common(공통 도구)
 ├─ db.py              SQLite 저장/조회/통계 · 사용자별 분리 · SM-2 복습 · 오늘 할 일 (데이터 계층)
 ├─ content.py         학습 콘텐츠 읽기
 ├─ data/              toeic_vocab.json · toeic_part5.json · opic_bank.json (직접 작성한 문제)

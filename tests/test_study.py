@@ -9,12 +9,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 
+import ai_feedback
 import app as app_module
 import content
 import db
+from routes import auth, common
 from scripts import validate_content
 
-HASH = app_module.hash_password("password123")
+HASH = auth.hash_password("password123")
 
 
 @pytest.fixture(autouse=True)
@@ -25,7 +27,7 @@ def fresh(tmp_path, monkeypatch):
     monkeypatch.delenv("INVITE_CODE", raising=False)
     monkeypatch.delenv("OWNER_USERNAME", raising=False)
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "t.db"))
-    app_module._LOGIN_FAILS.clear()
+    auth._LOGIN_FAILS.clear()
     db.init_db()
     app_module.app.config["TESTING"] = True
 
@@ -124,7 +126,7 @@ def test_login_rate_limit():
     db.create_user("amy", HASH)
     c = anon()
     token = csrf(c, "/login")
-    for _ in range(app_module.LOGIN_MAX_FAILS):
+    for _ in range(auth.LOGIN_MAX_FAILS):
         c.post("/login", data={"csrf": token, "username": "amy", "password": "wrong-pass"})
     res = c.post("/login", data={"csrf": token, "username": "amy", "password": "password123"})
     assert res.status_code == 400
@@ -136,7 +138,7 @@ def test_login_rate_limit_ignores_spoofed_forwarded_header():
     db.create_user("amy", HASH)
     c = anon()
     token = csrf(c, "/login")
-    for _ in range(app_module.LOGIN_MAX_FAILS):
+    for _ in range(auth.LOGIN_MAX_FAILS):
         c.post("/login", data={"csrf": token, "username": "amy", "password": "wrong-pass"})
     res = c.post("/login", data={"csrf": token, "username": "amy", "password": "password123"},
                  headers={"X-Forwarded-For": "203.0.113.9"})
@@ -149,12 +151,12 @@ def test_expired_login_failures_are_forgotten(monkeypatch):
     c = anon()
     token = csrf(c, "/login")
     c.post("/login", data={"csrf": token, "username": "amy", "password": "wrong-pass"})
-    assert app_module._LOGIN_FAILS
-    real = app_module.time.time
-    monkeypatch.setattr(app_module.time, "time", lambda: real() + app_module.LOGIN_WINDOW + 1)
+    assert auth._LOGIN_FAILS
+    real = auth.time.time
+    monkeypatch.setattr(auth.time, "time", lambda: real() + auth.LOGIN_WINDOW + 1)
     c.get("/login")
     c.post("/login", data={"csrf": token, "username": "amy", "password": "password123"})
-    assert not app_module._LOGIN_FAILS
+    assert not auth._LOGIN_FAILS
 
 
 def test_account_goals_and_password():
@@ -174,7 +176,7 @@ def test_account_goals_and_password():
     ok = c.post("/account", data={"csrf": token, "action": "password", "current": "password123",
                                   "new": "newpass99", "new2": "newpass99"})
     assert ok.status_code == 302
-    assert app_module.check_password_hash(db.get_user(uid)["password_hash"], "newpass99")
+    assert auth.check_password_hash(db.get_user(uid)["password_hash"], "newpass99")
 
 
 # ----- 사용자별 데이터 분리 -----
@@ -313,7 +315,7 @@ def test_mock_test_hides_answers_and_grades():
     c, uid = as_user()
     data = c.get("/api/toeic/test?count=10").get_json()
     qs = data["questions"]
-    assert len(qs) == 10 and data["limit_sec"] == 10 * app_module.TEST_SECONDS_PER_Q
+    assert len(qs) == 10 and data["limit_sec"] == 10 * common.TEST_SECONDS_PER_Q
     assert all("answer" not in q and "explanation" not in q for q in qs)
     assert len({q["category"] for q in qs}) == 10  # 유형이 고르게 섞인다
 
@@ -328,6 +330,82 @@ def test_mock_test_hides_answers_and_grades():
     assert c.get("/api/toeic/test?count=7").status_code == 400
     assert c.post("/api/toeic/test", json={"answers": [{"id": "nope", "choice": 0}]}).status_code == 400
     assert c.get("/toeic/test").status_code == 200
+
+
+def _row_counts(uid):
+    conn = sqlite3.connect(db.DB_PATH)
+    try:
+        return {t: conn.execute(f"SELECT COUNT(*) FROM {t} WHERE user_id=?", (uid,)).fetchone()[0]
+                for t in ("toeic_quiz_log", "p5_srs", "mock_tests")}
+    finally:
+        conn.close()
+
+
+def _mock_quizzes(n=3):
+    """모의고사 저장용 풀이 n개 — 모두 틀린 답이라 풀이 기록과 오답 복습 일정이 같이 생긴다."""
+    return [{"question": q["question"], "choices": q["choices"], "my_answer": (q["answer"] + 1) % 4,
+             "correct_answer": q["answer"], "explanation": q["explanation"], "is_correct": False,
+             "qid": q["id"], "category": q["category"]} for q in content.part5()[:n]]
+
+
+def test_save_mock_test_writes_everything_together():
+    _, uid = as_user()
+    test_id = db.save_mock_test(_mock_quizzes(3), 60, 72, {"전치사": [3, 0]}, uid=uid)
+    assert test_id > 0
+    assert _row_counts(uid) == {"toeic_quiz_log": 3, "p5_srs": 3, "mock_tests": 1}
+    saved = db.get_mock_tests(uid=uid)[0]
+    assert saved["total"] == 3 and saved["correct"] == 0 and saved["detail"] == {"전치사": [3, 0]}
+
+
+def test_save_mock_test_failure_midway_leaves_nothing(monkeypatch):
+    """세 번째 문제를 쓰다가 실패하면 앞의 두 문제 기록도 남지 않는다."""
+    _, uid = as_user()
+    real = db._update_p5_srs
+    calls = []
+
+    def fail_on_third(conn, *args):
+        calls.append(1)
+        if len(calls) == 3:
+            raise RuntimeError("disk full")
+        return real(conn, *args)
+
+    monkeypatch.setattr(db, "_update_p5_srs", fail_on_third)
+    with pytest.raises(RuntimeError):
+        db.save_mock_test(_mock_quizzes(4), 60, 96, {}, uid=uid)
+    assert len(calls) == 3
+    assert _row_counts(uid) == {"toeic_quiz_log": 0, "p5_srs": 0, "mock_tests": 0}
+
+
+def test_mock_test_api_failure_midway_leaves_nothing(monkeypatch):
+    """요청 안(요청 하나가 커넥션 하나를 같이 쓸 때)에서도 결과 저장이 실패하면 풀이 기록이 남지 않는다."""
+    c, uid = as_user()
+    qs = c.get("/api/toeic/test?count=10").get_json()["questions"]
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(db, "_insert_mock_test", boom)
+    with pytest.raises(RuntimeError):  # 테스트 모드에서는 처리 안 된 예외가 그대로 올라온다 (운영에서는 500)
+        c.post("/api/toeic/test", json={"answers": [{"id": q["id"], "choice": None} for q in qs]})
+    assert _row_counts(uid) == {"toeic_quiz_log": 0, "p5_srs": 0, "mock_tests": 0}
+
+
+def test_one_request_uses_one_db_connection(monkeypatch):
+    c, _ = as_user()
+    real = db._connect
+    opened = []
+
+    def counting_connect():
+        opened.append(1)
+        return real()
+
+    monkeypatch.setattr(db, "_connect", counting_connect)
+    assert c.get("/").status_code == 200       # 홈 화면은 조회 함수를 열 개 넘게 부른다
+    assert len(opened) == 1
+    # 요청 밖에서는 예전처럼 호출마다 열고 닫는다
+    db.count_due_words(uid=1)
+    db.count_due_words(uid=1)
+    assert len(opened) == 3
 
 
 def test_opic_bank_question_has_guide_and_sample_answer():
@@ -387,7 +465,7 @@ def test_secret_key_is_persisted_when_env_missing(monkeypatch, tmp_path):
 
 # ----- 오픽 질문 간격 반복 (다시 말해 볼 질문) -----
 def _fixed_score(monkeypatch, score):
-    monkeypatch.setattr(app_module.ai_feedback, "opic_feedback",
+    monkeypatch.setattr(ai_feedback, "opic_feedback",
                         lambda q, a: {"corrected": a, "feedback": "ok", "model_answer": "", "score": score})
 
 

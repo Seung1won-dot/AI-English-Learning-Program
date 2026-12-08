@@ -10,7 +10,7 @@
       <p>토익 어휘 {{ counts.vocab }}개, Part 5 문제 {{ counts.p5 }}개, 오픽 질문 {{ counts.opic }}개가 준비돼 있어요. 아이디와 비밀번호만 정하면 바로 시작합니다.</p>
     </header>
 
-    <form class="surface auth-form" method="post" action="{{ url_for('signup') }}" novalidate>
+    <form class="surface auth-form" method="post" action="{{ url_for('auth.signup') }}" novalidate>
       <input type="hidden" name="csrf" value="{{ csrf_token() }}" />
       {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
       {% if need_invite %}
@@ -38,6 +38,6 @@
       <button type="submit" class="primary wide">가입하고 시작하기</button>
     </form>
 
-    <p class="auth-alt">이미 계정이 있나요? <a href="{{ url_for('login') }}">로그인</a></p>
+    <p class="auth-alt">이미 계정이 있나요? <a href="{{ url_for('auth.login') }}">로그인</a></p>
   </section>
 {% endblock %}

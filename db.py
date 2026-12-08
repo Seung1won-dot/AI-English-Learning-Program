@@ -7,7 +7,8 @@ db.py — SQLite 데이터 계층
   1) 매 저장마다 명시적으로 commit() 한다.
   2) WAL 모드 + synchronous=NORMAL 로 쓰기 안정성을 높인다.
   3) 저장은 트랜잭션으로 감싸고, 실패 시 rollback 후 예외를 다시 던진다.
-  4) 요청마다 새 커넥션을 열고 with 블록으로 확실히 닫는다.
+  4) 웹 요청 하나는 커넥션 하나를 같이 쓰고(flask.g), 요청이 끝나면 확실히 닫는다.
+     요청 밖(테스트·스크립트)에서는 with 블록마다 열고 닫는다.
 
 테이블
   users          : 계정 (아이디, 비밀번호 해시, 하루 목표, 목표 점수)
@@ -24,7 +25,8 @@ db.py — SQLite 데이터 계층
 계정 도입 전 데이터(user_id 컬럼이 없던 DB)는 user_id=1 로 남는다.
 첫 계정(또는 OWNER_USERNAME 과 같은 아이디로 만든 계정)이 id 1 을 받아 그 기록을 이어받는다.
 
-모든 조회/저장 함수는 uid 키워드를 받는다 (기본값 1 = 기존 단일 사용자 데이터).
+학습 기록을 읽고 쓰는 함수는 누구의 기록인지 uid= 키워드로 꼭 받는다.
+(기본값을 두면 빠뜨렸을 때 조용히 1번 계정의 기록을 건드리게 되므로 두지 않는다.)
 """
 
 import hashlib
@@ -36,6 +38,8 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 
+from flask import g, has_app_context
+
 import content
 
 DB_PATH = os.getenv("DB_PATH") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "learning.db")
@@ -43,25 +47,57 @@ DB_PATH = os.getenv("DB_PATH") or os.path.join(os.path.dirname(os.path.abspath(_
 LEGACY_UID = 1
 
 
-@contextmanager
-def get_conn():
-    """안전한 커넥션 컨텍스트 매니저 (dict 접근, WAL, commit/rollback 보장)."""
+def _connect():
+    """새 커넥션을 연다 (dict 접근, 외래키 검사). WAL 모드는 init_db 에서 DB 파일에 한 번만 켠다."""
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
-    try:
-        conn.execute("PRAGMA journal_mode=WAL;")
-    except sqlite3.OperationalError:
-        # 여러 gunicorn worker 가 새 DB 를 동시에 열면 WAL 전환이 잠깐 겹친다 — 파일 설정을 그대로 쓴다.
-        pass
     conn.execute("PRAGMA synchronous=NORMAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
+    return conn
+
+
+@contextmanager
+def get_conn():
+    """커넥션 컨텍스트 매니저. with 블록 하나가 트랜잭션 하나다 (끝나면 commit, 예외면 rollback).
+
+    - 웹 요청 안: 요청의 첫 호출 때 커넥션을 열어 flask.g 에 두고 계속 같이 쓴다.
+      닫는 일은 요청이 끝날 때 close_request_conn() 이 한다.
+    - 요청 밖(테스트·스크립트·init_db): 블록마다 새로 열고, 끝나면 닫는다.
+    """
+    if not has_app_context():
+        conn = _connect()
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return
+
+    if "db_conn" not in g:
+        g.db_conn = _connect()
+        g.db_depth = 0
+    conn = g.db_conn
+    # with 블록이 겹치면 가장 바깥 블록이 끝날 때 한 번만 commit 한다 (안쪽 블록은 같은 트랜잭션에 속한다)
+    g.db_depth += 1
     try:
         yield conn
-        conn.commit()
+        if g.db_depth == 1:
+            conn.commit()
     except Exception:
         conn.rollback()
         raise
     finally:
+        g.db_depth -= 1
+
+
+def close_request_conn(exc=None):
+    """요청이 끝날 때 부른다 (app.py 에서 teardown 으로 등록). 끝나지 않은 저장은 버리고 커넥션을 닫는다."""
+    conn = g.pop("db_conn", None)
+    if conn is not None:
+        conn.rollback()
         conn.close()
 
 
@@ -72,6 +108,10 @@ def ping():
 
 
 def _enable_wal(retries=20):
+    """DB 파일을 WAL 모드로 바꾼다. 한 번 바꾸면 파일에 남으므로 커넥션마다 다시 할 필요가 없다.
+
+    여러 gunicorn worker 가 새 DB 를 동시에 열면 전환이 잠깐 겹칠 수 있어 몇 번 다시 시도한다.
+    """
     for _ in range(retries):
         conn = sqlite3.connect(DB_PATH, timeout=10)
         try:
@@ -216,6 +256,12 @@ def init_db():
         _ensure_column(conn, "toeic_quiz_log", "qid", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "toeic_quiz_log", "category", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "toeic_quiz_log", "source", "TEXT NOT NULL DEFAULT 'practice'")
+
+        # --- 자주 쓰는 조회용 인덱스 (컬럼이 다 생긴 뒤에 만든다) ---
+        # 오늘 복습할 단어: WHERE user_id=? AND next_review <= ?
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_words_user_review ON words(user_id, next_review)")
+        # 문제별 풀이 횟수(안 푼 문제 우선 고르기): WHERE user_id=? ... GROUP BY qid
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_toeic_quiz_log_user_qid ON toeic_quiz_log(user_id, qid)")
 
         conn.execute(
             """
@@ -402,12 +448,13 @@ def update_goals(uid, goal_words, goal_p5, goal_opic, target_level):
 VALID_MODES = ("toeic", "opic", "talk", "vocab")
 
 
-def _clean_mode(mode):
+def clean_mode(mode):
+    """학습 모드 이름을 확인한다. 모르는 값이면 기본값 talk."""
     return mode if mode in VALID_MODES else "talk"
 
 
 def add_word(word, meaning, pronunciation="", example="", example_kr="", mode="talk",
-             pos="", source_id="", uid=LEGACY_UID):
+             pos="", source_id="", *, uid):
     """단어 1개를 저장하고 id 를 반환한다. (새 단어는 오늘부터 복습 대상)"""
     created_at, date = _now()
     with get_conn() as conn:
@@ -419,12 +466,12 @@ def add_word(word, meaning, pronunciation="", example="", example_kr="", mode="t
             """,
             (uid, created_at, date, word.strip(), meaning.strip(),
              (pronunciation or "").strip(), (example or "").strip(), (example_kr or "").strip(), date,
-             _clean_mode(mode), (pos or "").strip(), source_id or ""),
+             clean_mode(mode), (pos or "").strip(), source_id or ""),
         )
         return cur.lastrowid
 
 
-def find_word(word, uid=LEGACY_UID):
+def find_word(word, *, uid):
     """같은 단어(대소문자 무시)가 이 사용자에게 이미 있으면 그 행, 없으면 None."""
     with get_conn() as conn:
         row = conn.execute(
@@ -433,13 +480,13 @@ def find_word(word, uid=LEGACY_UID):
         return dict(row) if row else None
 
 
-def delete_word(word_id, uid=LEGACY_UID):
+def delete_word(word_id, *, uid):
     with get_conn() as conn:
         cur = conn.execute("DELETE FROM words WHERE id=? AND user_id=?", (int(word_id), uid))
         return cur.rowcount > 0
 
 
-def add_sentence(original, corrected, feedback, meaning="", score=0, mode="talk", uid=LEGACY_UID):
+def add_sentence(original, corrected, feedback, meaning="", score=0, mode="talk", *, uid):
     created_at, date = _now()
     score = int(max(0, min(100, score)))
     with get_conn() as conn:
@@ -449,13 +496,13 @@ def add_sentence(original, corrected, feedback, meaning="", score=0, mode="talk"
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (uid, created_at, date, original.strip(), corrected.strip(),
-             feedback.strip(), meaning.strip(), score, _clean_mode(mode)),
+             feedback.strip(), meaning.strip(), score, clean_mode(mode)),
         )
         return cur.lastrowid
 
 
 def add_opic_answer(topic, question, answer, corrected="", feedback="", model_answer="", score=0,
-                    uid=LEGACY_UID):
+                    *, uid):
     created_at, date = _now()
     score = int(max(0, min(100, score)))
     with get_conn() as conn:
@@ -471,28 +518,34 @@ def add_opic_answer(topic, question, answer, corrected="", feedback="", model_an
         return cur.lastrowid
 
 
-def add_toeic_quiz(question, choices, my_answer, correct_answer, explanation="", is_correct=False,
-                   qid="", category="", source="practice", uid=LEGACY_UID):
-    """Part5 풀이 1건을 저장하고, 틀린 문제는 복습 일정(p5_srs)에 넣는다. id 반환."""
+def _insert_toeic_quiz(conn, uid, question, choices, my_answer, correct_answer, explanation="",
+                       is_correct=False, qid="", category="", source="practice"):
+    """Part5 풀이 1건을 넣고 복습 일정(p5_srs)을 갱신한다. 받은 커넥션의 트랜잭션 안에서 실행한다."""
     created_at, date = _now()
-    with get_conn() as conn:
-        cur = conn.execute(
-            """
-            INSERT INTO toeic_quiz_log (user_id, created_at, date, question, choices, my_answer, correct_answer,
-                                        explanation, is_correct, qid, category, source)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (uid, created_at, date, question.strip(), json.dumps(list(choices), ensure_ascii=False),
-             int(my_answer), int(correct_answer), (explanation or "").strip(), 1 if is_correct else 0,
-             qid or "", category or "", source),
-        )
-        log_id = cur.lastrowid
+    cur = conn.execute(
+        """
+        INSERT INTO toeic_quiz_log (user_id, created_at, date, question, choices, my_answer, correct_answer,
+                                    explanation, is_correct, qid, category, source)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (uid, created_at, date, question.strip(), json.dumps(list(choices), ensure_ascii=False),
+         int(my_answer), int(correct_answer), (explanation or "").strip(), 1 if is_correct else 0,
+         qid or "", category or "", source),
+    )
     payload = {
         "id": qid or "", "question": question.strip(), "choices": list(choices),
         "answer": int(correct_answer), "explanation": (explanation or "").strip(), "category": category or "",
     }
-    _update_p5_srs(uid, payload, bool(is_correct))
-    return log_id
+    _update_p5_srs(conn, uid, payload, bool(is_correct))
+    return cur.lastrowid
+
+
+def add_toeic_quiz(question, choices, my_answer, correct_answer, explanation="", is_correct=False,
+                   qid="", category="", source="practice", *, uid):
+    """Part5 풀이 1건을 저장하고, 틀린 문제는 복습 일정(p5_srs)에 넣는다. id 반환."""
+    with get_conn() as conn:
+        return _insert_toeic_quiz(conn, uid, question, choices, my_answer, correct_answer, explanation,
+                                  is_correct, qid, category, source)
 
 
 # ---------------------------------------------------------------------------
@@ -537,31 +590,30 @@ def _qkey(payload):
     return "h:" + hashlib.sha1(payload["question"].encode("utf-8")).hexdigest()[:16]
 
 
-def _update_p5_srs(uid, payload, correct):
+def _update_p5_srs(conn, uid, payload, correct):
     """틀린 문제는 복습 큐에 넣고, 큐에 있는 문제를 맞히면 간격을 늘린다."""
     key = _qkey(payload)
     now, today = _now()
-    with get_conn() as conn:
-        row = conn.execute("SELECT * FROM p5_srs WHERE user_id=? AND qkey=?", (uid, key)).fetchone()
-        if row is None:
-            if correct:
-                return  # 처음부터 맞힌 문제는 복습할 필요 없음
-            conn.execute(
-                """INSERT INTO p5_srs (user_id, qkey, payload, ease, interval, reps, lapses, next_review, updated_at)
-                   VALUES (?, ?, ?, 2.3, 0, 0, 1, ?, ?)""",
-                (uid, key, json.dumps(payload, ensure_ascii=False), today, now),
-            )
-            return
-        ease, interval, reps = sm2(row["ease"], row["interval"], row["reps"], 4 if correct else 0)
-        nxt = (datetime.now().date() + timedelta(days=interval)).strftime("%Y-%m-%d")
+    row = conn.execute("SELECT * FROM p5_srs WHERE user_id=? AND qkey=?", (uid, key)).fetchone()
+    if row is None:
+        if correct:
+            return  # 처음부터 맞힌 문제는 복습할 필요 없음
         conn.execute(
-            """UPDATE p5_srs SET ease=?, interval=?, reps=?, lapses=lapses+?, next_review=?, updated_at=?
-               WHERE user_id=? AND qkey=?""",
-            (ease, interval, reps, 0 if correct else 1, nxt, now, uid, key),
+            """INSERT INTO p5_srs (user_id, qkey, payload, ease, interval, reps, lapses, next_review, updated_at)
+               VALUES (?, ?, ?, 2.3, 0, 0, 1, ?, ?)""",
+            (uid, key, json.dumps(payload, ensure_ascii=False), today, now),
         )
+        return
+    ease, interval, reps = sm2(row["ease"], row["interval"], row["reps"], 4 if correct else 0)
+    nxt = (datetime.now().date() + timedelta(days=interval)).strftime("%Y-%m-%d")
+    conn.execute(
+        """UPDATE p5_srs SET ease=?, interval=?, reps=?, lapses=lapses+?, next_review=?, updated_at=?
+           WHERE user_id=? AND qkey=?""",
+        (ease, interval, reps, 0 if correct else 1, nxt, now, uid, key),
+    )
 
 
-def get_due_p5(uid=LEGACY_UID, limit=20):
+def get_due_p5(*, uid, limit=20):
     """오늘 복습할 Part5 오답 (정답·해설 포함)."""
     with get_conn() as conn:
         rows = conn.execute(
@@ -577,7 +629,7 @@ def get_due_p5(uid=LEGACY_UID, limit=20):
     return out
 
 
-def count_due_p5(uid=LEGACY_UID):
+def count_due_p5(*, uid):
     with get_conn() as conn:
         return conn.execute(
             "SELECT COUNT(*) FROM p5_srs WHERE user_id=? AND next_review <= ?", (uid, today_str())
@@ -651,7 +703,7 @@ def _backfill_opic_srs(conn):
             rank[uid] = n + 1
 
 
-def schedule_opic(topic, question, score=None, grade=None, uid=LEGACY_UID):
+def schedule_opic(topic, question, score=None, grade=None, *, uid):
     """오픽 질문에 답한 결과로 다음 '다시 말하기' 날짜를 잡는다.
 
     grade 를 주지 않으면 점수로 정한다. 같은 날 다시 답하거나 평가를 바꾸면 그날 처음 상태에서
@@ -709,13 +761,13 @@ def schedule_opic(topic, question, score=None, grade=None, uid=LEGACY_UID):
             "days": max(1, interval), "was_due": was_due}
 
 
-def has_opic_schedule(question, uid=LEGACY_UID):
+def has_opic_schedule(question, *, uid):
     with get_conn() as conn:
         return conn.execute("SELECT 1 FROM opic_srs WHERE user_id=? AND qkey=?",
                             (uid, _opic_qkey(question))).fetchone() is not None
 
 
-def get_due_opic(uid=LEGACY_UID, limit=5):
+def get_due_opic(*, uid, limit=5):
     """오늘 다시 말해 볼 오픽 질문 (기한이 오래 지난 것, 점수가 낮았던 것 먼저) + 질문 은행의 해석·팁."""
     today = datetime.now().date()
     with get_conn() as conn:
@@ -740,14 +792,14 @@ def get_due_opic(uid=LEGACY_UID, limit=5):
     return out
 
 
-def count_due_opic(uid=LEGACY_UID):
+def count_due_opic(*, uid):
     with get_conn() as conn:
         return conn.execute(
             "SELECT COUNT(*) FROM opic_srs WHERE user_id=? AND next_review <= ?", (uid, today_str())
         ).fetchone()[0]
 
 
-def count_reviewed_opic_today(uid=LEGACY_UID):
+def count_reviewed_opic_today(*, uid):
     with get_conn() as conn:
         return conn.execute(
             "SELECT COUNT(*) FROM opic_srs WHERE user_id=? AND reviewed_on = ?", (uid, today_str())
@@ -757,7 +809,7 @@ def count_reviewed_opic_today(uid=LEGACY_UID):
 # ---------------------------------------------------------------------------
 # 조회
 # ---------------------------------------------------------------------------
-def get_today_counts(mode=None, uid=LEGACY_UID):
+def get_today_counts(mode=None, *, uid):
     today = today_str()
     with get_conn() as conn:
         if mode:
@@ -772,7 +824,7 @@ def get_today_counts(mode=None, uid=LEGACY_UID):
     return {"words": w, "sentences": s}
 
 
-def get_today_items(mode=None, uid=LEGACY_UID):
+def get_today_items(mode=None, *, uid):
     today = today_str()
     with get_conn() as conn:
         if mode:
@@ -789,7 +841,7 @@ def get_today_items(mode=None, uid=LEGACY_UID):
     return {"words": [dict(r) for r in words], "sentences": [dict(r) for r in sentences]}
 
 
-def get_today_mode_summary(uid=LEGACY_UID):
+def get_today_mode_summary(*, uid):
     today = today_str()
     q = lambda sql: conn.execute(sql, (uid, today)).fetchone()[0]  # noqa: E731
     with get_conn() as conn:
@@ -808,7 +860,7 @@ def get_today_mode_summary(uid=LEGACY_UID):
 _ACTIVITY_TABLES = ("words", "sentences", "opic_answers", "toeic_quiz_log", "review_log", "mock_tests")
 
 
-def get_week_activity(days=7, uid=LEGACY_UID):
+def get_week_activity(days=7, *, uid):
     """최근 N일(오늘 포함) 날짜별 학습 항목 수 (오래된 날 → 오늘)."""
     today = datetime.now().date()
     dates = [(today - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(days - 1, -1, -1)]
@@ -830,7 +882,7 @@ def get_week_activity(days=7, uid=LEGACY_UID):
     ]
 
 
-def get_all_words(uid=LEGACY_UID):
+def get_all_words(*, uid):
     """저장한 단어 전부 (오래된 것부터) — 단어장 내려받기용."""
     with get_conn() as conn:
         rows = conn.execute(
@@ -839,10 +891,14 @@ def get_all_words(uid=LEGACY_UID):
     return [dict(r) for r in rows]
 
 
-def get_history(limit_days=60, uid=LEGACY_UID):
-    """날짜별로 묶은 학습 기록 (최신 날짜 순)."""
+def get_history(limit_days=60, *, uid):
+    """날짜별로 묶은 학습 기록 (최신 날짜 순).
+
+    쿼리 수는 날짜 수와 상관없이 5번이다: 날짜 목록 1번 + 테이블마다 1번.
+    (날짜마다 테이블 4개를 따로 읽으면 60일에 240번이 된다.)
+    """
     with get_conn() as conn:
-        dates = conn.execute(
+        dates = [r["date"] for r in conn.execute(
             """
             SELECT date FROM (
                 SELECT date FROM words WHERE user_id=:u
@@ -852,21 +908,25 @@ def get_history(limit_days=60, uid=LEGACY_UID):
             ) ORDER BY date DESC LIMIT :n
             """,
             {"u": uid, "n": limit_days},
-        ).fetchall()
+        )]
+        if not dates:
+            return []
+        # dates 는 최근 날짜부터 고른 것이므로, 가장 오래된 날짜 이후의 행은 모두 이 날짜들에 속한다
+        oldest = dates[-1]
+        fetch = lambda t: conn.execute(  # noqa: E731
+            f"SELECT * FROM {t} WHERE user_id=? AND date >= ? ORDER BY id ASC", (uid, oldest)).fetchall()
+        tables = {
+            "words": [dict(r) for r in fetch("words")],
+            "sentences": [dict(r) for r in fetch("sentences")],
+            "opic": [dict(r) for r in fetch("opic_answers")],
+            "toeic": [{**dict(r), "choices": json.loads(r["choices"])} for r in fetch("toeic_quiz_log")],
+        }
 
-        history = []
-        for row in dates:
-            d = row["date"]
-            fetch = lambda t: conn.execute(  # noqa: E731
-                f"SELECT * FROM {t} WHERE user_id=? AND date=? ORDER BY id ASC", (uid, d)).fetchall()
-            history.append({
-                "date": d,
-                "words": [dict(r) for r in fetch("words")],
-                "sentences": [dict(r) for r in fetch("sentences")],
-                "opic": [dict(r) for r in fetch("opic_answers")],
-                "toeic": [{**dict(r), "choices": json.loads(r["choices"])} for r in fetch("toeic_quiz_log")],
-            })
-    return history
+    by_date = {d: {"date": d, "words": [], "sentences": [], "opic": [], "toeic": []} for d in dates}
+    for key, rows in tables.items():
+        for row in rows:
+            by_date[row["date"]][key].append(row)
+    return [by_date[d] for d in dates]
 
 
 def _study_dates(conn, uid):
@@ -874,7 +934,7 @@ def _study_dates(conn, uid):
     return [r[0] for r in conn.execute(f"SELECT date FROM ({union}) ORDER BY date DESC", {"u": uid})]
 
 
-def get_stats(uid=LEGACY_UID):
+def get_stats(*, uid):
     """전체 통계 + 연속 학습일(streak) + 최장 연속."""
     with get_conn() as conn:
         c = lambda t: conn.execute(f"SELECT COUNT(*) FROM {t} WHERE user_id=?", (uid,)).fetchone()[0]  # noqa
@@ -919,7 +979,7 @@ def _best_streak(study_dates):
     return best
 
 
-def get_review_items(kind="words", limit=100, uid=LEGACY_UID):
+def get_review_items(kind="words", limit=100, *, uid):
     """플래시카드용 [{front(한글), back(영어), extra}]."""
     with get_conn() as conn:
         if kind == "sentences":
@@ -941,7 +1001,7 @@ def get_review_items(kind="words", limit=100, uid=LEGACY_UID):
 # ---------------------------------------------------------------------------
 # 단어 퀴즈 + 간격 반복
 # ---------------------------------------------------------------------------
-def get_due_words(limit=20, uid=LEGACY_UID):
+def get_due_words(limit=20, *, uid):
     """오늘 복습할 단어 (기한이 오래 지난 것, 자주 틀린 것 먼저)."""
     with get_conn() as conn:
         rows = conn.execute(
@@ -956,7 +1016,7 @@ def get_due_words(limit=20, uid=LEGACY_UID):
         return [dict(r) for r in rows]
 
 
-def count_due_words(uid=LEGACY_UID):
+def count_due_words(*, uid):
     with get_conn() as conn:
         return conn.execute(
             "SELECT COUNT(*) FROM words WHERE user_id=? AND next_review <= ?", (uid, today_str())
@@ -970,7 +1030,7 @@ _DISTRACTOR_POOL = [
 ]
 
 
-def get_distractors(word_id, count=3, uid=LEGACY_UID):
+def get_distractors(word_id, count=3, *, uid):
     """객관식 오답 보기 — 내 단어(같은 품사 우선) → 토익 어휘 → 내장 풀 순으로 채운다."""
     with get_conn() as conn:
         ans = conn.execute("SELECT word, pos FROM words WHERE id=? AND user_id=?", (int(word_id), uid)).fetchone()
@@ -998,7 +1058,7 @@ def get_distractors(word_id, count=3, uid=LEGACY_UID):
     return picked
 
 
-def update_word_review(word_id, correct, grade=None, uid=LEGACY_UID):
+def update_word_review(word_id, correct, grade=None, *, uid):
     """퀴즈 결과로 SM-2 상태를 갱신하고 채점 기록을 남긴다. 반환: {box, interval, next_review}"""
     if grade is None:
         grade = 4 if correct else 0
@@ -1030,7 +1090,7 @@ def _my_word_keys(conn, uid):
     return {r[0] for r in conn.execute("SELECT LOWER(word) FROM words WHERE user_id=?", (uid,))}
 
 
-def vocab_progress(uid=LEGACY_UID):
+def vocab_progress(*, uid):
     """수준별 토익 어휘 진도 {level: {"total", "learned"}}."""
     with get_conn() as conn:
         mine = _my_word_keys(conn, uid)
@@ -1041,7 +1101,7 @@ def vocab_progress(uid=LEGACY_UID):
     return out
 
 
-def unseen_vocab(level, count, uid=LEGACY_UID, shuffle=False):
+def unseen_vocab(level, count, *, uid, shuffle=False):
     """아직 내 단어에 없는 토익 어휘 (은행 순서 = 쉬운 것부터)."""
     with get_conn() as conn:
         mine = _my_word_keys(conn, uid)
@@ -1051,7 +1111,7 @@ def unseen_vocab(level, count, uid=LEGACY_UID, shuffle=False):
     return words[:count]
 
 
-def add_bank_words(level, count, uid=LEGACY_UID):
+def add_bank_words(level, count, *, uid):
     """오늘의 단어: 목표 수준의 새 어휘 count 개를 내 단어(토익 모드)에 넣는다. 저장된 단어 목록 반환."""
     added = []
     for w in unseen_vocab(level, count, uid=uid):
@@ -1072,7 +1132,7 @@ def _p5_seen(conn, uid):
         "GROUP BY qid", (uid,))}
 
 
-def pick_p5(uid=LEGACY_UID, category=None, level=None, exclude=(), count=1):
+def pick_p5(*, uid, category=None, level=None, exclude=(), count=1):
     """안 푼 문제부터, 그다음은 오래전에 푼 문제부터 고른다 (같은 우선순위 안에서는 무작위)."""
     with get_conn() as conn:
         seen = _p5_seen(conn, uid)
@@ -1085,7 +1145,7 @@ def pick_p5(uid=LEGACY_UID, category=None, level=None, exclude=(), count=1):
     return pool[:count]
 
 
-def p5_progress(uid=LEGACY_UID):
+def p5_progress(*, uid):
     """{"solved": 은행에서 한 번이라도 푼 문제 수, "total": 은행 문제 수}"""
     with get_conn() as conn:
         seen = _p5_seen(conn, uid)
@@ -1093,7 +1153,7 @@ def p5_progress(uid=LEGACY_UID):
     return {"solved": sum(1 for k in seen if k in ids), "total": len(ids)}
 
 
-def get_weakness(uid=LEGACY_UID):
+def get_weakness(*, uid):
     """유형별 정답률 (Part 5) — 정답률 낮은 순. 시도 0인 유형도 포함."""
     with get_conn() as conn:
         rows = conn.execute(
@@ -1123,19 +1183,33 @@ def get_weakness(uid=LEGACY_UID):
     }
 
 
-def add_mock_test(total, correct, seconds, limit_sec, detail, uid=LEGACY_UID):
+def _insert_mock_test(conn, uid, total, correct, seconds, limit_sec, detail):
     created_at, date = _now()
+    cur = conn.execute(
+        "INSERT INTO mock_tests (user_id, created_at, date, total, correct, seconds, limit_sec, detail) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (uid, created_at, date, int(total), int(correct), int(seconds), int(limit_sec),
+         json.dumps(detail, ensure_ascii=False)),
+    )
+    return cur.lastrowid
+
+
+def save_mock_test(quizzes, seconds, limit_sec, detail, *, uid):
+    """모의고사 한 회를 한 트랜잭션으로 저장한다. 모의고사 id 반환.
+
+    문제별 풀이 기록(toeic_quiz_log) · 오답 복습 일정(p5_srs) · 결과(mock_tests)를 같이 쓴다.
+    중간에 하나라도 실패하면 전부 취소되어, 풀이 기록만 남고 결과는 없는 상태가 생기지 않는다.
+
+    quizzes: 문제별 dict — question, choices, my_answer, correct_answer, explanation, is_correct, qid, category
+    """
     with get_conn() as conn:
-        cur = conn.execute(
-            "INSERT INTO mock_tests (user_id, created_at, date, total, correct, seconds, limit_sec, detail) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (uid, created_at, date, int(total), int(correct), int(seconds), int(limit_sec),
-             json.dumps(detail, ensure_ascii=False)),
-        )
-        return cur.lastrowid
+        for quiz in quizzes:
+            _insert_toeic_quiz(conn, uid, source="test", **quiz)
+        correct = sum(1 for quiz in quizzes if quiz["is_correct"])
+        return _insert_mock_test(conn, uid, len(quizzes), correct, seconds, limit_sec, detail)
 
 
-def get_mock_tests(uid=LEGACY_UID, limit=10):
+def get_mock_tests(*, uid, limit=10):
     with get_conn() as conn:
         rows = conn.execute("SELECT * FROM mock_tests WHERE user_id=? ORDER BY id DESC LIMIT ?",
                             (uid, limit)).fetchall()
@@ -1148,7 +1222,7 @@ def get_mock_tests(uid=LEGACY_UID, limit=10):
 IDLE_PLAN_KEYS = ("review", "wrong", "opic_review")   # 복습할 게 없으면 '할 것 없음'으로 보이는 항목
 
 
-def get_today_plan(uid=LEGACY_UID):
+def get_today_plan(*, uid):
     """홈 화면 '오늘 할 일' — 각 항목 {key, done, goal, remaining, complete} + 전체 진행률."""
     user = get_user(uid) or {"goal_words": 10, "goal_p5": 10, "goal_opic": 1, "target_level": "800"}
     today = today_str()
@@ -1209,14 +1283,14 @@ def import_wordbook(entries):
     return inserted
 
 
-def wordbook_stats(uid=LEGACY_UID):
+def wordbook_stats(*, uid):
     with get_conn() as conn:
         total = conn.execute("SELECT COUNT(*) FROM wordbook").fetchone()[0]
         added = conn.execute("SELECT COUNT(*) FROM wordbook_pulls WHERE user_id=?", (uid,)).fetchone()[0]
     return {"total": total, "added": added, "remaining": total - added}
 
 
-def pull_wordbook(count=10, uid=LEGACY_UID):
+def pull_wordbook(count=10, *, uid):
     """단어장에서 아직 안 가져온 단어 count 개를 학습 목록(vocab 모드)으로 옮긴다."""
     count = int(max(1, min(50, count)))
     today = today_str()
@@ -1245,7 +1319,7 @@ def pull_wordbook(count=10, uid=LEGACY_UID):
 # ---------------------------------------------------------------------------
 # 토익 오답 노트 (예전 방식 — 문제 문장 기준)
 # ---------------------------------------------------------------------------
-def get_wrong_toeic(limit=20, uid=LEGACY_UID):
+def get_wrong_toeic(limit=20, *, uid):
     """틀린 기록이 있고 이후 정답 기록이 없는 문제."""
     with get_conn() as conn:
         rows = conn.execute(

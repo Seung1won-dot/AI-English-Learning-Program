@@ -6,7 +6,7 @@
   {{ page_head("user", "내 계정", user.username, "하루 목표를 정하면 홈의 '오늘 할 일'이 그에 맞춰 바뀝니다.") }}
   {% if error %}<p class="error" role="alert" style="margin:0 0 16px">{{ error }}</p>{% endif %}
 
-  <form class="surface" method="post" action="{{ url_for('account') }}">
+  <form class="surface" method="post" action="{{ url_for('auth.account') }}">
     <input type="hidden" name="csrf" value="{{ csrf_token() }}" />
     <input type="hidden" name="action" value="goals" />
     <div class="surface-head"><h2>하루 목표</h2></div>
@@ -34,7 +34,7 @@
     <div class="actions"><button type="submit" class="primary">목표 저장</button></div>
   </form>
 
-  <form class="surface" method="post" action="{{ url_for('account') }}">
+  <form class="surface" method="post" action="{{ url_for('auth.account') }}">
     <input type="hidden" name="csrf" value="{{ csrf_token() }}" />
     <input type="hidden" name="action" value="password" />
     <input type="text" name="username" value="{{ user.username }}" autocomplete="username" class="sr-only" tabindex="-1" aria-hidden="true" readonly />
@@ -59,7 +59,7 @@
   <section class="surface">
     <div class="surface-head"><h2>내 기록</h2><span class="meta tnum">가입 {{ user.created_at[:10] }}</span></div>
     <p class="hint">단어 {{ stats.total_words }}개 · 토익 문제 {{ stats.total_toeic }}개 · 오픽 답변 {{ stats.total_opic }}개 · 학습한 날 {{ stats.total_days }}일 · 최장 연속 {{ stats.best_streak }}일</p>
-    <form method="post" action="{{ url_for('logout') }}" class="actions">
+    <form method="post" action="{{ url_for('auth.logout') }}" class="actions">
       <input type="hidden" name="csrf" value="{{ csrf_token() }}" />
       <button type="submit">{{ icon("logout") }}로그아웃</button>
     </form>
