@@ -1,5 +1,7 @@
 # English World — AI 영어 학습 트래커
 
+[![CI](https://github.com/Seung1won-dot/AI-English-Learning-Program/actions/workflows/ci.yml/badge.svg)](https://github.com/Seung1won-dot/AI-English-Learning-Program/actions/workflows/ci.yml)
+
 토익·오픽을 준비하는 친구들이 각자 계정으로 매일 쓰는 영어 학습 웹앱입니다. 직접 쓴 토익 빈출 어휘 360개 · Part 5 문제 200개(해설 포함) · 오픽 질문 89개를 담았고, 홈에서 "오늘 할 일"을 보여 주며, 단어·오답·오픽 질문은 간격 반복(SM-2)으로 다시 나옵니다.
 
 | 항목 | 내용 |
