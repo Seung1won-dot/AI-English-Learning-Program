@@ -65,6 +65,12 @@ def get_conn():
         conn.close()
 
 
+def ping():
+    """DB 파일을 열어 읽을 수 있는지 확인한다 (/healthz 용)."""
+    with get_conn() as conn:
+        conn.execute("SELECT 1").fetchone()
+
+
 def _enable_wal(retries=20):
     for _ in range(retries):
         conn = sqlite3.connect(DB_PATH, timeout=10)
@@ -1007,8 +1013,8 @@ def update_word_review(word_id, correct, grade=None, uid=LEGACY_UID):
         next_str = (today + timedelta(days=interval)).strftime("%Y-%m-%d")
         box = _box_for(interval)
         conn.execute(
-            "UPDATE words SET ease=?, interval=?, reps=?, lapses=lapses+?, box=?, next_review=? WHERE id=?",
-            (ease, interval, reps, 1 if grade < 3 else 0, box, next_str, word_id),
+            "UPDATE words SET ease=?, interval=?, reps=?, lapses=lapses+?, box=?, next_review=? WHERE id=? AND user_id=?",
+            (ease, interval, reps, 1 if grade < 3 else 0, box, next_str, word_id, uid),
         )
         conn.execute(
             "INSERT INTO review_log (user_id, date, kind, ref, correct) VALUES (?, ?, 'word', ?, ?)",

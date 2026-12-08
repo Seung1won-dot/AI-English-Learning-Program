@@ -30,10 +30,10 @@ function getJSON(url) {
 
 function show(el, on = true) { if (el) el.classList.toggle("hidden", !on); }
 
+// HTML 에 끼워 넣을 글자를 안전하게 바꾼다. 따옴표까지 바꿔야 속성 값(data-word="...") 안에서도 안전하다.
+const ESC_MAP = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 function esc(s) {
-  const d = document.createElement("div");
-  d.textContent = s == null ? "" : s;
-  return d.innerHTML;
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ESC_MAP[c]);
 }
 
 function scoreClass(s) { return s >= 80 ? "good" : s >= 60 ? "mid" : "low"; }

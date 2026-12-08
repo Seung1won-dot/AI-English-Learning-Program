@@ -11,9 +11,13 @@ Groq 는 OpenAI 와 호환되는 API 라서, 같은 openai SDK 에
 base_url 만 바꿔 그대로 사용한다.
 """
 
+import contextvars
+import json
+import logging
 import os
 import re
-import json
+
+logger = logging.getLogger(__name__)
 
 try:
     from openai import OpenAI
@@ -47,22 +51,30 @@ def is_using_real_ai():
     return _select_provider()[0] is not None
 
 
-# AI 키가 있는데 호출 실패로 목업을 반환한 경우를 기록하는 플래그.
+# AI 키가 있는데 호출 실패로 목업을 반환한 경우를 기록하는 표시.
 # 각 API 핸들러가 consume_fallback_flag() 로 읽어 사용자에게 알려준다.
-_fallback_used = False
+# 모듈 전역 변수로 두면 동시에 처리되는 다른 요청과 섞이므로, 요청(스레드)마다 따로 가지는 ContextVar 를 쓴다.
+_fallback_used = contextvars.ContextVar("ai_fallback_used", default=False)
 
 
 def _mark_fallback():
-    global _fallback_used
-    _fallback_used = True
+    _fallback_used.set(True)
 
 
 def consume_fallback_flag():
-    """직전 AI 호출이 목업으로 대체되었는지 반환하고 플래그를 초기화한다."""
-    global _fallback_used
-    used = _fallback_used
-    _fallback_used = False
+    """직전 AI 호출이 목업으로 대체되었는지 반환하고 표시를 지운다."""
+    used = _fallback_used.get()
+    _fallback_used.set(False)
     return used
+
+
+def _log_ai_failure():
+    """AI 호출이 실패해 규칙기반 결과로 넘어갈 때 원인을 서버 로그에 남긴다.
+
+    (조용히 넘어가면 운영자가 키가 틀렸는지, 시간 초과인지, 응답 형식이 깨졌는지 알 수 없다.)
+    except 블록 안에서만 부른다.
+    """
+    logger.warning("AI 호출 실패 — 규칙기반 결과로 대체합니다", exc_info=True)
 
 
 def current_provider_label():
@@ -131,6 +143,7 @@ def get_feedback(sentence):
                 "score": int(max(0, min(100, int(data.get("score", 70))))),
             }
         except Exception:
+            _log_ai_failure()
             result = _feedback_mock(sentence)
             result["feedback"] = "(AI 연결 실패로 자동 점검 결과로 대체) " + result["feedback"]
             return result
@@ -169,6 +182,7 @@ def explain_word(word):
                 "example_kr": str(data.get("example_kr", "")).strip(),
             }
         except Exception:
+            _log_ai_failure()
             return _word_mock(word)
 
     return _word_mock(word)
@@ -210,14 +224,12 @@ def recommend_words(topic="일상생활", count=5):
             if cleaned:
                 return cleaned
         except Exception:
-            pass
+            _log_ai_failure()
         _mark_fallback()
 
     return _recommend_mock(count)
 
 
-# ===========================================================================
-# 3-1) TOEIC — 빈출 단어 추천
 # ===========================================================================
 _TOEIC_WORDS_PROMPT = (
     "You are a TOEIC vocabulary coach for a Korean learner. "
@@ -255,7 +267,7 @@ def recommend_toeic_words(level="600", count=5):
             if cleaned:
                 return cleaned
         except Exception:
-            pass
+            _log_ai_failure()
         _mark_fallback()
 
     return _MOCK_TOEIC_WORDS[:count]
@@ -297,7 +309,7 @@ def generate_part5_question(recent_questions=None):
                     "explanation": str(data.get("explanation", "")).strip(),
                 }
         except Exception:
-            pass
+            _log_ai_failure()
         _mark_fallback()
 
     return _part5_mock(recent_questions)
@@ -331,7 +343,7 @@ def opic_question(topic="자기소개"):
                     "question_kr": str(data.get("question_kr", "")).strip(),
                 }
         except Exception:
-            pass
+            _log_ai_failure()
         _mark_fallback()
 
     return _opic_question_mock(topic)
@@ -372,6 +384,7 @@ def opic_feedback(question, answer):
                 "score": int(max(0, min(100, int(data.get("score", 70))))),
             }
         except Exception:
+            _log_ai_failure()
             result = _feedback_mock(answer)
             return {
                 "corrected": result["corrected"],
@@ -450,6 +463,7 @@ def chat_reply(history, topic=""):
             )
             return resp.choices[0].message.content.strip()
         except Exception:
+            _log_ai_failure()
             return _chat_mock(history, topic)
 
     return _chat_mock(history, topic)
@@ -538,26 +552,6 @@ def _recommend_mock(count):
 
 
 # 목업용 토익 빈출 단어 (AI 없이도 TOEIC 모드가 동작하도록)
-_MOCK_TOEIC_WORDS = [
-    {"word": "invoice", "meaning": "송장, 청구서", "pronunciation": "/ˈɪn.vɔɪs/",
-     "example": "Please send the invoice by Friday.", "example_kr": "금요일까지 송장을 보내 주세요."},
-    {"word": "itinerary", "meaning": "여행 일정표", "pronunciation": "/aɪˈtɪn.ə.rer.i/",
-     "example": "The itinerary includes a factory tour.", "example_kr": "일정표에는 공장 견학이 포함되어 있다."},
-    {"word": "quarterly", "meaning": "분기별의", "pronunciation": "/ˈkwɔːr.t̬ɚ.li/",
-     "example": "The quarterly report is due next week.", "example_kr": "분기 보고서 마감이 다음 주다."},
-    {"word": "reimburse", "meaning": "환급하다, 배상하다", "pronunciation": "/ˌriː.ɪmˈbɝːs/",
-     "example": "The company will reimburse your travel expenses.", "example_kr": "회사가 출장비를 환급해 줄 것이다."},
-    {"word": "comply", "meaning": "(규정을) 준수하다", "pronunciation": "/kəmˈplaɪ/",
-     "example": "All staff must comply with the safety regulations.", "example_kr": "모든 직원은 안전 규정을 준수해야 한다."},
-    {"word": "merger", "meaning": "합병", "pronunciation": "/ˈmɝː.dʒɚ/",
-     "example": "The merger was announced yesterday.", "example_kr": "합병이 어제 발표되었다."},
-    {"word": "warranty", "meaning": "품질 보증(서)", "pronunciation": "/ˈwɔːr.ən.t̬i/",
-     "example": "The laptop comes with a two-year warranty.", "example_kr": "그 노트북은 2년 보증이 딸려 있다."},
-    {"word": "postpone", "meaning": "연기하다", "pronunciation": "/poʊstˈpoʊn/",
-     "example": "The meeting was postponed until Monday.", "example_kr": "회의가 월요일로 연기되었다."},
-]
-
-
 # 목업용 Part 5 문제 풀 (AI 없이도 문제 풀기가 동작하도록)
 _MOCK_PART5 = [
     {

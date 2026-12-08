@@ -37,9 +37,11 @@ API (JSON, 로그인 필요) — 주요 항목
 """
 
 import csv
+import functools
 import hashlib
 import hmac
 import io
+import logging
 import os
 import random
 import re
@@ -61,6 +63,12 @@ load_dotenv()
 import ai_feedback  # noqa: E402
 import content  # noqa: E402
 import db  # noqa: E402
+
+# 서버 로그: 오류 원인과 AI 호출 실패를 남긴다. 자세히 보려면 LOG_LEVEL=DEBUG.
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
 
 app = Flask(__name__)
 # X-Forwarded-* 헤더는 앞에 프록시가 있을 때만 믿는다. 프록시 없이 직접 열어 둔 서버에서 믿으면
@@ -217,6 +225,57 @@ def uid():
     return g.user["id"]
 
 
+# AI 호출 제한 (worker 별 메모리) — 한 사람이 1분에 AI_CALLS_PER_MINUTE 번까지.
+# AI 키는 운영자 것 하나를 모두가 같이 쓰므로, 한 계정이 반복 호출로 한도·요금을 다 쓰지 못하게 막는다.
+_AI_CALLS = {}
+AI_WINDOW = 60
+AI_MAX_CALLS = int(os.getenv("AI_CALLS_PER_MINUTE", "20") or 20)
+
+
+def _ai_limit_response():
+    """AI 를 부르기 직전에 확인한다. 한도를 넘었으면 429 응답을, 아니면 None 을 돌려준다.
+
+    AI 키가 없을 때(규칙기반 모드)는 비용이 들지 않으므로 세지 않는다.
+    """
+    if not ai_feedback.is_using_real_ai():
+        return None
+    now = time.time()
+    calls = [t for t in _AI_CALLS.get(uid(), []) if now - t < AI_WINDOW]
+    if len(calls) >= AI_MAX_CALLS:
+        _AI_CALLS[uid()] = calls
+        resp = jsonify({"error": "AI 요청이 너무 잦아요. 1분쯤 뒤에 다시 시도해 주세요."})
+        resp.headers["Retry-After"] = str(AI_WINDOW)
+        return resp, 429
+    calls.append(now)
+    _AI_CALLS[uid()] = calls
+    return None
+
+
+def ai_limited(view):
+    """AI 를 부르는 API 에 붙이는 데코레이터 — 한도를 넘으면 본문을 실행하지 않고 429 를 돌려준다."""
+    @functools.wraps(view)
+    def wrapper(*args, **kwargs):
+        limited = _ai_limit_response()
+        if limited:
+            return limited
+        return view(*args, **kwargs)
+    return wrapper
+
+
+@app.after_request
+def security_headers(resp):
+    """브라우저 쪽 기본 방어 헤더.
+
+    - nosniff: 응답을 선언한 종류(Content-Type)로만 해석하게 한다
+    - X-Frame-Options: 다른 사이트가 이 앱을 iframe 에 넣어 클릭을 가로채지 못하게 한다
+    - Referrer-Policy: 밖으로 나가는 링크에 이 앱의 주소(경로)를 넘기지 않는다
+    """
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "same-origin")
+    return resp
+
+
 @app.context_processor
 def inject_globals():
     return {"current_user": getattr(g, "user", None), "csrf_token": _csrf_token}
@@ -229,7 +288,23 @@ def favicon():
 
 @app.route("/healthz")
 def healthz():
+    """배포 환경의 상태 확인용. DB 까지 실제로 한 번 읽어 본다."""
+    try:
+        db.ping()
+    except Exception:
+        app.logger.exception("healthz: DB 확인 실패")
+        return jsonify({"ok": False}), 503
     return jsonify({"ok": True})
+
+
+def _server_error(message):
+    """예상 못 한 오류의 응답. 자세한 내용은 서버 로그에만 남기고 화면에는 짧은 안내만 보낸다.
+
+    (예외 문구를 그대로 내려보내면 파일 경로·SQL·외부 API 응답이 사용자에게 보인다.)
+    except 블록 안에서만 부른다.
+    """
+    app.logger.exception("%s (%s %s)", message, request.method, request.path)
+    return jsonify({"error": f"{message}. 잠시 뒤 다시 시도해 주세요."}), 500
 
 
 # ---------------------------------------------------------------------------
@@ -294,8 +369,10 @@ def signup():
             error = "초대 코드가 맞지 않아요. 앱을 소개한 친구에게 물어보세요."
         elif not USERNAME_RE.match(username):
             error = "아이디는 한글·영문·숫자·밑줄(_)로 2~20자로 정해 주세요."
-        elif len(password) < MIN_PASSWORD or len(password) > MAX_PASSWORD:
+        elif len(password) < MIN_PASSWORD:
             error = f"비밀번호는 {MIN_PASSWORD}자 이상으로 정해 주세요."
+        elif len(password) > MAX_PASSWORD:
+            error = f"비밀번호는 {MAX_PASSWORD}자 이하로 정해 주세요."
         elif password != confirm:
             error = "비밀번호 확인이 일치하지 않아요."
         else:
@@ -348,8 +425,10 @@ def account():
             new = request.form.get("new", "")
             if not check_password_hash(g.user["password_hash"], current):
                 error = "현재 비밀번호가 맞지 않아요."
-            elif len(new) < MIN_PASSWORD or len(new) > MAX_PASSWORD:
+            elif len(new) < MIN_PASSWORD:
                 error = f"새 비밀번호는 {MIN_PASSWORD}자 이상으로 정해 주세요."
+            elif len(new) > MAX_PASSWORD:
+                error = f"새 비밀번호는 {MAX_PASSWORD}자 이하로 정해 주세요."
             elif new != request.form.get("new2", ""):
                 error = "새 비밀번호 확인이 일치하지 않아요."
             else:
@@ -546,6 +625,7 @@ def quiz():
 # 단어 / 문장
 # ---------------------------------------------------------------------------
 @app.route("/api/word", methods=["POST"])
+@ai_limited
 def api_word():
     data = request.get_json(silent=True) or {}
     word = str(data.get("word") or "").strip()
@@ -579,8 +659,8 @@ def api_word():
     else:
         try:
             analysis = ai_feedback.explain_word(word)
-        except Exception as e:
-            return jsonify({"error": f"단어 분석 중 오류: {e}"}), 500
+        except Exception:
+            return _server_error("단어 분석 중 오류")
 
     try:
         word_id = db.add_word(
@@ -588,8 +668,8 @@ def api_word():
             example=analysis.get("example", ""), example_kr=analysis.get("example_kr", ""),
             mode=mode, pos=analysis.get("pos", ""), source_id=source_id, uid=uid(),
         )
-    except Exception as e:
-        return jsonify({"error": f"단어 저장에 실패했습니다: {e}"}), 500
+    except Exception:
+        return _server_error("단어 저장에 실패했습니다")
 
     return jsonify({"id": word_id, "word": word, **analysis,
                     "counts": db.get_today_counts(mode=mode, uid=uid())})
@@ -599,8 +679,8 @@ def api_word():
 def api_delete_word(word_id):
     try:
         deleted = db.delete_word(word_id, uid=uid())
-    except Exception as e:
-        return jsonify({"error": f"삭제에 실패했습니다: {e}"}), 500
+    except Exception:
+        return _server_error("삭제에 실패했습니다")
     if not deleted:
         return jsonify({"error": "해당 단어를 찾을 수 없습니다."}), 404
     return jsonify({"id": word_id, "deleted": True})
@@ -614,24 +694,26 @@ def api_wordbook_pull():
         return _bad_request("가져올 단어 수가 올바르지 않습니다.")
     try:
         pulled = db.pull_wordbook(count, uid=uid())
-    except Exception as e:
-        return jsonify({"error": f"단어장에서 가져오지 못했습니다: {e}"}), 500
+    except Exception:
+        return _server_error("단어장에서 가져오지 못했습니다")
     return jsonify({"pulled": pulled, "stats": db.wordbook_stats(uid=uid()),
                     "due_count": db.count_due_words(uid=uid())})
 
 
 @app.route("/api/recommend-words", methods=["POST"])
+@ai_limited
 def api_recommend_words():
     data = request.get_json(silent=True) or {}
     topic = str(data.get("topic") or "일상생활").strip()[:40] or "일상생활"
     try:
         words = ai_feedback.recommend_words(topic=topic, count=WORDS_GOAL)
-    except Exception as e:
-        return jsonify({"error": f"추천 중 오류: {e}"}), 500
+    except Exception:
+        return _server_error("추천 중 오류")
     return jsonify({"topic": topic, "words": words, "fallback": ai_feedback.consume_fallback_flag()})
 
 
 @app.route("/api/sentence", methods=["POST"])
+@ai_limited
 def api_sentence():
     data = request.get_json(silent=True) or {}
     sentence = str(data.get("sentence") or "").strip()
@@ -642,13 +724,13 @@ def api_sentence():
         return _bad_request(f"문장은 {MAX_SENTENCE_LEN}자 이내로 입력해 주세요.")
     try:
         result = ai_feedback.get_feedback(sentence)
-    except Exception as e:
-        return jsonify({"error": f"첨삭 중 오류: {e}"}), 500
+    except Exception:
+        return _server_error("첨삭 중 오류")
     try:
         sid = db.add_sentence(original=sentence, corrected=result["corrected"], feedback=result["feedback"],
                               meaning=result.get("meaning", ""), score=result["score"], mode=mode, uid=uid())
-    except Exception as e:
-        return jsonify({"error": f"문장 저장에 실패했습니다: {e}"}), 500
+    except Exception:
+        return _server_error("문장 저장에 실패했습니다")
     return jsonify({"id": sid, "original": sentence, **result,
                     "counts": db.get_today_counts(mode=mode, uid=uid())})
 
@@ -709,10 +791,13 @@ def api_toeic_question():
     recent = [str(q)[:300] for q in recent[-30:]]
 
     if data.get("ai") and ai_feedback.is_using_real_ai():
+        limited = _ai_limit_response()
+        if limited:
+            return limited
         try:
             q = ai_feedback.generate_part5_question(recent_questions=recent)
-        except Exception as e:
-            return jsonify({"error": f"문제 생성 중 오류: {e}"}), 500
+        except Exception:
+            return _server_error("문제 생성 중 오류")
         return jsonify({**q, "id": "", "category": "", "level": "", "source": "ai",
                         "fallback": ai_feedback.consume_fallback_flag()})
 
@@ -759,8 +844,8 @@ def api_toeic_answer():
             correct_answer=p["correct_answer"], explanation=p["explanation"], is_correct=is_correct,
             qid=p["qid"], category=p["category"], source=source, uid=uid(),
         )
-    except Exception as e:
-        return jsonify({"error": f"풀이 저장에 실패했습니다: {e}"}), 500
+    except Exception:
+        return _server_error("풀이 저장에 실패했습니다")
     return jsonify({"id": qid, "is_correct": is_correct, "correct_answer": p["correct_answer"],
                     "due_p5": db.count_due_p5(uid=uid()), "p5_solved": db.p5_progress(uid=uid())["solved"]})
 
@@ -843,6 +928,7 @@ def _topic_guide(t):
 
 
 @app.route("/api/opic/question", methods=["POST"])
+@ai_limited
 def api_opic_question():
     """오픽 질문 — 질문 은행에서 최근에 안 받은 질문을 고른다. 은행에 없는 주제는 AI(또는 예비 질문)."""
     data = request.get_json(silent=True) or {}
@@ -856,13 +942,14 @@ def api_opic_question():
                         "type": q["type"], "tip": q["tip"], **_topic_guide(t), "fallback": False})
     try:
         q = ai_feedback.opic_question(topic)
-    except Exception as e:
-        return jsonify({"error": f"질문 생성 중 오류: {e}"}), 500
+    except Exception:
+        return _server_error("질문 생성 중 오류")
     extra = _topic_guide(t) if t else {}
     return jsonify({"topic": topic, **q, **extra, "fallback": ai_feedback.consume_fallback_flag()})
 
 
 @app.route("/api/opic/answer", methods=["POST"])
+@ai_limited
 def api_opic_answer():
     data = request.get_json(silent=True) or {}
     topic = str(data.get("topic") or "").strip()[:40]
@@ -874,8 +961,8 @@ def api_opic_answer():
         return _bad_request(f"답변은 {MAX_ANSWER_LEN}자 이내로 입력해 주세요.")
     try:
         result = ai_feedback.opic_feedback(question, answer)
-    except Exception as e:
-        return jsonify({"error": f"첨삭 중 오류: {e}"}), 500
+    except Exception:
+        return _server_error("첨삭 중 오류")
 
     # AI 가 모범답변을 못 줄 때(목업 모드)는 질문 은행의 예시 답변을 보여 준다
     t = content.opic_topic(topic)
@@ -885,8 +972,8 @@ def api_opic_answer():
         oid = db.add_opic_answer(topic=topic, question=question, answer=answer, corrected=result["corrected"],
                                  feedback=result["feedback"], model_answer=result.get("model_answer", ""),
                                  score=result["score"], uid=uid())
-    except Exception as e:
-        return jsonify({"error": f"답변 저장에 실패했습니다: {e}"}), 500
+    except Exception:
+        return _server_error("답변 저장에 실패했습니다")
     # 답한 질문은 단어처럼 간격 반복 일정에 넣는다 (점수 → 다음에 다시 말해 볼 날)
     try:
         review = db.schedule_opic(topic, question, score=result["score"], uid=uid())
@@ -927,8 +1014,8 @@ def api_opic_review():
         return jsonify({"error": "아직 답한 적이 없는 질문이에요."}), 404
     try:
         review = db.schedule_opic(topic, question, grade=grade, uid=uid())
-    except Exception as e:
-        return jsonify({"error": f"복습 일정 저장에 실패했습니다: {e}"}), 500
+    except Exception:
+        return _server_error("복습 일정 저장에 실패했습니다")
     return jsonify({"review": review, "due_count": db.count_due_opic(uid=uid())})
 
 
@@ -967,12 +1054,13 @@ def api_quiz_answer():
         result = db.update_word_review(word_id, correct, grade=grade, uid=uid())
     except ValueError as e:
         return jsonify({"error": str(e)}), 404
-    except Exception as e:
-        return jsonify({"error": f"갱신 실패: {e}"}), 500
+    except Exception:
+        return _server_error("갱신 실패")
     return jsonify({"id": word_id, **result, "due_count": db.count_due_words(uid=uid())})
 
 
 @app.route("/api/chat", methods=["POST"])
+@ai_limited
 def api_chat():
     data = request.get_json(silent=True) or {}
     history = data.get("history") or []
@@ -987,8 +1075,8 @@ def api_chat():
         return _bad_request("메시지가 비어 있습니다.")
     try:
         reply = ai_feedback.chat_reply(history, topic)
-    except Exception as e:
-        return jsonify({"error": f"대화 생성 중 오류: {e}"}), 500
+    except Exception:
+        return _server_error("대화 생성 중 오류")
     return jsonify({"reply": reply})
 
 
@@ -1045,7 +1133,8 @@ def _lan_ip():
 if __name__ == "__main__":
     host = os.getenv("HOST", "127.0.0.1")
     port = int(os.getenv("PORT", "5000"))
-    debug = os.getenv("FLASK_DEBUG", "0") == "1" and host != "0.0.0.0"
+    # 디버거는 코드를 실행할 수 있으므로 내 컴퓨터에서만 접속할 때에만 켠다
+    debug = os.getenv("FLASK_DEBUG", "0") == "1" and host in ("127.0.0.1", "localhost", "::1")
 
     print()
     print("  [English World] 시작!")

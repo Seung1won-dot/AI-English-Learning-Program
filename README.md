@@ -101,10 +101,11 @@ python scripts/import_wordbook.py "내단어장.pdf"
 ### 테스트
 
 ```bash
+pip install -r requirements-dev.txt   # pytest 는 개발용 목록에 따로 있습니다
 python -m pytest -q
 ```
 
-AI 키 없이 목업 모드 + 임시 DB 로 계정·사용자별 분리·콘텐츠 형식·간격 반복·모의고사·전체 API 를 검증합니다. 푸시·PR 때는 GitHub Actions(`.github/workflows/ci.yml`)가 같은 테스트와 콘텐츠 형식 검사를 돌립니다.
+AI 키 없이 목업 모드 + 임시 DB 로 계정·사용자별 분리·콘텐츠 형식·간격 반복·모의고사·전체 API 와, 운영 쪽(상태 확인·오류 응답·보안 헤더·AI 호출 제한·AI 실패 시 대체)을 검증합니다. 푸시·PR 때는 GitHub Actions(`.github/workflows/ci.yml`)가 같은 테스트와 콘텐츠 형식 검사를 돌립니다.
 
 ### 배포
 

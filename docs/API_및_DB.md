@@ -8,7 +8,7 @@ English World 서버([`app.py`](../app.py))가 제공하는 API와 SQLite 테이
 
 | 경로 | 화면 |
 |------|------|
-| `/` | 모드 선택 홈 |
+| `/` | 홈 — 오늘 할 일 |
 | `/vocab` | 단어 암기 모드 |
 | `/toeic` | TOEIC 모드 |
 | `/opic` | OPIC 모드 |
@@ -37,7 +37,7 @@ English World 서버([`app.py`](../app.py))가 제공하는 API와 SQLite 테이
 | `POST` | `/api/opic/review` | `{topic, question, grade}` (grade 0·3·4·5) → 방금 답한 질문의 다음 복습일을 직접 고른 평가로 다시 잡음 |
 | `GET`  | `/api/review?kind=words\|sentences` | 복습 카드 데이터 |
 | `GET`  | `/api/quiz` | 오늘 복습할 단어(SRS) + 객관식 보기 4개 |
-| `POST` | `/api/quiz/answer` | `{id, correct}` → 박스/다음 복습일 갱신 |
+| `POST` | `/api/quiz/answer` | `{id, correct}` → SM-2 로 다음 복습일 갱신 |
 | `POST` | `/api/chat` | `{history, topic}` → AI 회화 응답 |
 
 `/healthz`·`/static/`·`/login`·`/signup` 을 뺀 모든 경로는 로그인이 필요합니다 (화면은 `/login` 으로 이동, API 는 401). 모든 기록 테이블에 `user_id` 가 있어 계정마다 분리됩니다. 전체 API 목록은 `app.py` 맨 위 설명을 참고하세요.
@@ -52,7 +52,9 @@ English World 서버([`app.py`](../app.py))가 제공하는 API와 SQLite 테이
 | id, created_at, date | 식별/시각/날짜 |
 | word, meaning, pronunciation | 단어, 한글뜻, 발음 |
 | example, example_kr | 영어 예문, 예문 해석 |
-| box, next_review | 간격 반복(SRS) 박스 단계 · 다음 복습일 |
+| ease, interval, reps, lapses | 간격 반복(SM-2) 상태 — 쉬움 정도 · 간격(일) · 연속 정답 수 · 틀린 횟수 |
+| box, next_review | 화면 표시용 단계(1~5) · 다음 복습일 |
+| user_id | 이 단어의 주인 (모든 기록 테이블에 있음) |
 | mode | 학습 모드 태그 (toeic/opic/talk/vocab) |
 
 **sentences** — 공부한 회화 문장

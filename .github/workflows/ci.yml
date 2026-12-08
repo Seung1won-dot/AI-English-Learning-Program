@@ -17,8 +17,9 @@ jobs:
           # Dockerfile 과 같은 버전. (3.9 는 GitHub 실행 환경에서 더 제공되지 않아 뺐다)
           python-version: "3.11"
           cache: pip
+          cache-dependency-path: requirements*.txt
       - name: 의존성 설치
-        run: pip install -r requirements.txt
+        run: pip install -r requirements-dev.txt
       - name: 콘텐츠 형식 검사
         run: python scripts/validate_content.py
       - name: 테스트 (AI 키 없이 목업 모드 + 임시 DB)
